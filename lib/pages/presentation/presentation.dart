@@ -72,6 +72,8 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   String? _analyzingProblemId;
   CancelToken? _problemAnalysisCancelToken;
   bool _isProblemExpanded = true;
+  bool _isProblemDialogOpen = false;
+  int _problemDialogToken = 0;
 
   TextEditingController _getShortAnswerController(String problemId) {
     return _shortAnswerControllers.putIfAbsent(
@@ -321,6 +323,8 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   Future<void> _analyzeCurrentProblem();
 
   Widget _buildProblemAiSection();
+
+  Future<void> _toggleFullScreen();
 }
 
 class _PresentationPageState extends _PresentationPageStateBase

@@ -167,21 +167,31 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           final problemData = data['problem'];
           if (problemData != null) {
             // WebSocket 消息中使用 'prob' 或 'sid' 作为题目ID
-            final problemId = problemData['prob'];
+            final problemId = problemData['prob']?.toString();
             final limit = problemData['limit'];
             final dt = problemData['dt'];
-            if (limit != null && limit > 0) {
-              setState(() {
-                _countdownSeconds = limit;
-                if (problemId != null && !_unlockedProblemIds.contains(problemId)) {
-                  _unlockedProblemIds.add(problemId);
-                }
-                if (_currentProblem != null && dt != null) {
-                  _currentProblem = _currentProblem!.copyWith(dt: dt);
-                }
-              });
-              _startCountdown(limit);
+            final int? limitSeconds = limit is num ? limit.toInt() : null;
+            final int? problemDt = dt is num ? dt.toInt() : null;
+
+            setState(() {
+              if (problemId != null && !_unlockedProblemIds.contains(problemId)) {
+                _unlockedProblemIds.add(problemId);
+              }
+              if (limitSeconds != null && limitSeconds > 0) {
+                _countdownSeconds = limitSeconds;
+              }
+              if (_currentProblem != null && problemDt != null) {
+                _currentProblem = _currentProblem!.copyWith(dt: problemDt);
+              }
+            });
+            if (limitSeconds != null && limitSeconds > 0) {
+              _startCountdown(limitSeconds);
             }
+            _notifyProblemUnlocked(
+              problemId: problemId,
+              limitSeconds: limitSeconds,
+              problemDt: problemDt,
+            );
           }
           break;
 
@@ -297,6 +307,181 @@ mixin _ConnectMixin on _PresentationPageStateBase {
     } catch (e) {
       logger.e('解析消息失败：$e');
     }
+  }
+
+  void _notifyProblemUnlocked({
+    String? problemId,
+    int? limitSeconds,
+    int? problemDt,
+  }) {
+    int? matchedSlideIndex;
+    Problem? matchedProblem;
+
+    if (problemId != null) {
+      for (int i = 0; i < _slides.length; i++) {
+        final p = _slides[i]['problem'] as Problem?;
+        if (p != null && p.problemId == problemId) {
+          matchedSlideIndex = i;
+          matchedProblem = problemDt != null ? p.copyWith(dt: problemDt) : p;
+          _slides[i]['problem'] = matchedProblem;
+          break;
+        }
+      }
+    }
+    matchedProblem ??= _currentProblem;
+
+    String typeLabel = '课堂题目';
+    if (matchedProblem != null) {
+      try {
+        typeLabel = _getProblemTypeLabel(matchedProblem.problemType);
+      } catch (_) {}
+    }
+
+    final limitText = (limitSeconds != null && limitSeconds > 0)
+        ? '限时 $limitSeconds 秒'
+        : '不限时';
+    final slideText = matchedSlideIndex != null ? '第 ${matchedSlideIndex + 1} 页' : null;
+    final bodyPreview = matchedProblem?.body.trim() ?? '';
+    final shortPreview = bodyPreview.length > 80
+        ? '${bodyPreview.substring(0, 80)}...'
+        : bodyPreview;
+
+    // 1. 后台高优先级系统通知（切到后台或锁屏时也能及时提醒）
+    final notifyParts = <String>[
+      typeLabel,
+      if (slideText != null) slideText,
+      limitText,
+    ];
+    final notifyBody = shortPreview.isNotEmpty
+        ? '${notifyParts.join(' · ')}\n$shortPreview'
+        : notifyParts.join(' · ');
+
+    NotificationService().show(
+      title: '老师发布了新题目',
+      body: notifyBody,
+      androidDetails: const AndroidNotificationDetails(
+        'problem_unlock_channel',
+        '课堂题目提醒',
+        channelDescription: '雨课堂老师发布新题目时的弹窗提醒',
+        importance: Importance.max,
+        priority: Priority.high,
+      ),
+    );
+
+    // 2. 前台震动 + 弹窗提醒
+    HapticFeedback.heavyImpact();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_isProblemDialogOpen) {
+        Navigator.of(context, rootNavigator: false).maybePop();
+      }
+      final int currentToken = ++_problemDialogToken;
+      _isProblemDialogOpen = true;
+
+      final canUseAi = LlmConfigStorage.load().isConfigured;
+
+      Future<void> goToProblem({bool triggerAi = false}) async {
+        if (_isFullScreen) {
+          await _toggleFullScreen();
+        }
+        if (!mounted) return;
+
+        if (matchedSlideIndex != null) {
+          _toSlide(matchedSlideIndex + 1);
+          setState(() {
+            if (matchedProblem != null) {
+              _currentProblem = matchedProblem;
+            }
+            _isProblemExpanded = true;
+          });
+        } else {
+          setState(() {
+            _isProblemExpanded = true;
+          });
+        }
+
+        if (triggerAi && _currentProblem != null) {
+          _analyzeCurrentProblem();
+        }
+      }
+
+      showDialog<void>(
+        context: context,
+        builder: (dialogContext) {
+          final colorScheme = Theme.of(dialogContext).colorScheme;
+          return AlertDialog(
+            icon: Icon(
+              Icons.notifications_active,
+              color: colorScheme.primary,
+              size: 32,
+            ),
+            title: const Text('老师发布了新题目'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Chip(
+                      label: Text(typeLabel),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    Chip(
+                      avatar: const Icon(Icons.timer_outlined, size: 16),
+                      label: Text(limitText),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    if (slideText != null)
+                      Chip(
+                        label: Text(slideText),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
+                ),
+                if (shortPreview.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    shortPreview,
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, height: 1.45),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('稍后'),
+              ),
+              if (canUseAi)
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    Navigator.of(dialogContext).pop();
+                    goToProblem(triggerAi: true);
+                  },
+                  icon: const Icon(Icons.auto_awesome, size: 18),
+                  label: const Text('去作答并 AI 解析'),
+                ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(dialogContext).pop();
+                  goToProblem();
+                },
+                child: const Text('立即作答'),
+              ),
+            ],
+          );
+        },
+      ).whenComplete(() {
+        if (_problemDialogToken == currentToken) {
+          _isProblemDialogOpen = false;
+        }
+      });
+    });
   }
 
   void _notifyRandomPick(dynamic data) {

@@ -161,6 +161,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     );
   }
 
+  @override
   Future<void> _toggleFullScreen() async {
     if (_isFullScreen) {
       await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
