@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tencent_captcha/flutter_tencent_captcha.dart';
 import 'dart:async';
 
 import '../api/login.dart';
 import '../models/user.dart';
 import '../session/account.dart';
+import '../session/credential_code.dart';
 import '../utils/encrypt.dart';
 import '../platform.dart';
 import '../utils/logger.dart';
@@ -30,8 +32,29 @@ Future<bool> handleLoginSuccess(BuildContext context) async {
     await AccountManager.addAccount(user);
 
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${user.name} 登录成功')),
+      final messenger = ScaffoldMessenger.of(context);
+      final loggedInUser = user;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('${loggedInUser.name} 登录成功'),
+          duration: const Duration(seconds: 5),
+          action: SnackBarAction(
+            label: '复制凭证码',
+            onPressed: () async {
+              try {
+                final code = await CredentialCodeCodec.exportForUser(loggedInUser);
+                await Clipboard.setData(ClipboardData(text: code));
+                messenger.showSnackBar(
+                  SnackBar(content: Text('已复制 ${loggedInUser.name} 的凭证码')),
+                );
+              } catch (e) {
+                messenger.showSnackBar(
+                  SnackBar(content: Text(e.toString())),
+                );
+              }
+            },
+          ),
+        ),
       );
     }
     return true;

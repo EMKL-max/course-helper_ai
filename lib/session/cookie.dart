@@ -209,6 +209,47 @@ class CookieManager {
     await StorageManager.prefs.remove('cookies_$userId');
   }
 
+  /// 获取指定用户的 Cookie 列表（内存优先，未加载时回退本地存储）
+  static Future<List<Cookie>> getCookiesForUser(String userId) async {
+    final jar = _userCookieJars[userId];
+    if (jar != null) {
+      final loaded = await jar.loadForRequest(domainUri);
+      if (loaded.isNotEmpty) return loaded;
+    }
+
+    final String? cookiesJson = StorageManager.prefs.getString('cookies_$userId');
+    if (cookiesJson == null || cookiesJson.isEmpty) return [];
+
+    try {
+      final List<dynamic> cookiesData = json.decode(cookiesJson);
+      final List<Cookie> cookies = [];
+      for (final cookieData in cookiesData) {
+        final cookie = Cookie(cookieData['name'], cookieData['value']);
+        cookie.domain = cookieData['domain'];
+        cookie.path = cookieData['path'] ?? '/';
+        cookie.secure = cookieData['secure'] ?? false;
+        cookie.httpOnly = cookieData['httpOnly'] ?? false;
+        cookies.add(cookie);
+      }
+      return cookies;
+    } catch (e) {
+      logger.e('读取用户 $userId 的 Cookie 失败：$e');
+      return [];
+    }
+  }
+
+  /// 写入临时 Cookie（用于凭证码导入验证）
+  static Future<void> setTempCookies(List<Cookie> cookies, {Uri? uri}) async {
+    await _tempCookieJar.deleteAll();
+    if (cookies.isEmpty) return;
+    await _tempCookieJar.saveFromResponse(uri ?? domainUri, cookies);
+  }
+
+  /// 清除临时 Cookie
+  static Future<void> clearTempCookies() async {
+    await _tempCookieJar.deleteAll();
+  }
+
   /// 临时Cookie保存到账号
   static Future<void> saveTempCookies(String userId) async {
     final tempCookies = await _tempCookieJar.loadForRequest(domainUri);

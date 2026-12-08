@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_speed_dial/flutter_speed_dial.dart';
 import 'dart:async';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../session/account.dart';
+import '../session/credential_code.dart';
 import '../models/user.dart';
 import '../platform.dart';
 import '../utils/logger.dart';
@@ -271,6 +273,232 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
     qrState.dispose();
   }
 
+  Future<void> _showExportCredentialDialog(User user) async {
+    try {
+      final code = await CredentialCodeCodec.exportForUser(user);
+      if (!mounted) return;
+
+      final platformLabel = user.isRainClassroom
+          ? CredentialCodeCodec.getServerLabel(PlatformManager().currentServer)
+          : '学习通';
+
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) {
+          final colorScheme = Theme.of(dialogContext).colorScheme;
+          return AlertDialog(
+            title: Text('${user.name} 的凭证码'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Chip(
+                        label: Text(platformLabel),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      Chip(
+                        label: Text('共 ${code.length} 字符'),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: SelectableText(
+                      code,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '提示：凭证码等同于当前账号登录态，请仅发给信任的人。原账号退出登录或凭证过期后会同步失效。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colorScheme.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('关闭'),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: code));
+                  if (dialogContext.mounted) {
+                    Navigator.of(dialogContext).pop();
+                  }
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('已复制 ${user.name} 的凭证码')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.copy, size: 18),
+                label: const Text('一键复制'),
+              ),
+            ],
+          );
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    }
+  }
+
+  Future<void> _showCredentialCodeLoginDialog() async {
+    final controller = TextEditingController();
+    String? errorText;
+    bool isSubmitting = false;
+
+    try {
+      final importedUser = await showDialog<User>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) {
+          return StatefulBuilder(
+            builder: (context, setDialogState) {
+              Future<void> pasteFromClipboard() async {
+                final data = await Clipboard.getData(Clipboard.kTextPlain);
+                final text = data?.text?.trim() ?? '';
+                if (text.isNotEmpty) {
+                  controller.text = text;
+                  setDialogState(() {
+                    errorText = null;
+                  });
+                }
+              }
+
+              Future<void> submit() async {
+                if (isSubmitting) return;
+                setDialogState(() {
+                  isSubmitting = true;
+                  errorText = null;
+                });
+
+                try {
+                  final user = await CredentialCodeCodec.importFromCode(
+                    controller.text,
+                  );
+                  if (dialogContext.mounted) {
+                    Navigator.of(dialogContext).pop(user);
+                  }
+                } catch (e) {
+                  if (dialogContext.mounted) {
+                    setDialogState(() {
+                      isSubmitting = false;
+                      errorText = e.toString();
+                    });
+                  }
+                }
+              }
+
+              return AlertDialog(
+                title: const Text('凭证码登录'),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TextField(
+                        controller: controller,
+                        maxLines: 4,
+                        minLines: 2,
+                        enabled: !isSubmitting,
+                        decoration: InputDecoration(
+                          hintText: '粘贴 CH1:... 凭证码（支持直接粘贴整段聊天消息）',
+                          border: const OutlineInputBorder(),
+                          errorText: errorText,
+                          errorMaxLines: 3,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            onPressed: isSubmitting ? null : pasteFromClipboard,
+                            icon: const Icon(Icons.content_paste, size: 18),
+                            label: const Text('一键粘贴'),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '自动匹配平台与服务器',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: isSubmitting
+                        ? null
+                        : () => Navigator.of(dialogContext).pop(),
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    onPressed: isSubmitting ? null : submit,
+                    child: isSubmitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('关联登录'),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      );
+
+      if (importedUser != null && mounted) {
+        setState(() {
+          _selectedPlatform = PlatformManager().currentPlatform;
+        });
+        await _loadAccounts();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('${importedUser.name} 关联登录成功')),
+          );
+        }
+      }
+    } finally {
+      controller.dispose();
+    }
+  }
+
   Widget _buildTitle(String name, bool isCurrentAccount) {
     return Row(
       children: [
@@ -306,6 +534,13 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
                 color: Colors.red,
                 size: 30
               )
+            ),
+          if (user.status && !_isMultiSelectMode)
+            IconButton(
+              icon: const Icon(Icons.key_outlined),
+              iconSize: 24,
+              tooltip: '导出凭证码',
+              onPressed: () => _showExportCredentialDialog(user),
             ),
           if (isCurrentAccount && PlatformManager().isChaoxing)
             IconButton(
@@ -658,6 +893,11 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
         overlayOpacity: 0.3,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12.0)),
         children: [
+          SpeedDialChild(
+            child: const Icon(Icons.key),
+            label: '凭证码登录',
+            onTap: _showCredentialCodeLoginDialog,
+          ),
           SpeedDialChild(
             child: const Icon(Icons.qr_code),
             label: '二维码登录',
