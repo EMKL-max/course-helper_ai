@@ -83,9 +83,9 @@ jobs:
           sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g" \
             Runner.xcodeproj/project.pbxproj
 
-      - name: Build Android APK (split-per-abi)
+      - name: Build Android APK (arm64-v8a)
         if: matrix.platform == 'android'
-        run: flutter build apk --release --split-per-abi
+        run: flutter build apk --release --split-per-abi --target-platform android-arm64
 
       - name: Build iOS release (no codesign)
         if: matrix.platform == 'ios'
