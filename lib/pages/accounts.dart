@@ -11,6 +11,7 @@ import '../utils/logger.dart';
 import '../push/easemob.dart';
 import '../push/update.dart';
 import 'widget/avatar.dart';
+import 'llm_settings.dart';
 import 'login.dart';
 
 class AccountsPage extends StatefulWidget {
@@ -542,7 +543,12 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_horiz),
             onSelected: (String result) {
-              if (result == 'about') {
+              if (result == 'llm_settings') {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const LlmSettingsPage()),
+                );
+              } else if (result == 'about') {
                 _showAboutDialog();
               }
             },
@@ -585,6 +591,17 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
                       ],
                     );
                   },
+                ),
+              ),
+              // 大模型设置菜单项
+              const PopupMenuItem<String>(
+                value: 'llm_settings',
+                child: Row(
+                  children: [
+                    Icon(Icons.auto_awesome, size: 18),
+                    SizedBox(width: 8),
+                    Text('大模型设置'),
+                  ],
                 ),
               ),
               // 关于菜单项

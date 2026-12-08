@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:dio/dio.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart' hide NotificationVisibility;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -13,6 +14,8 @@ import 'dart:io' show WebSocket, File;
 import '../../api/course.dart';
 import '../../api/image.dart';
 import '../../api/api_service.dart';
+import '../../llm/llm_client.dart';
+import '../../llm/llm_config.dart';
 import '../../models/presentation.dart';
 import '../../session/account.dart';
 import '../../platform.dart';
@@ -20,11 +23,13 @@ import '../../push/notification.dart';
 import '../../utils/logger.dart';
 import '../../utils/storage.dart';
 import '../../utils/time.dart';
+import '../llm_settings.dart';
 import '../widget/image_thumbnail.dart';
 
 part 'connect.dart';
 part 'timeline.dart';
 part 'ppt_view.dart';
+part 'ai_assistant.dart';
 
 class PresentationPage extends StatefulWidget {
   final String lessonId;
@@ -60,7 +65,56 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   Problem? _currentProblem;
   String? _timelineProblemId; // 从timeline点击的题目
   final Map<String, String> _textAnswersByProblem = {};
+  final Map<String, TextEditingController> _shortAnswerControllers = {};
+  final Map<String, List<TextEditingController>> _blankControllers = {};
+  final Map<String, ProblemAnalysisResult> _problemAnalysisCache = {};
+  final Map<String, String> _problemAnalysisErrors = {};
+  String? _analyzingProblemId;
+  CancelToken? _problemAnalysisCancelToken;
   bool _isProblemExpanded = true;
+
+  TextEditingController _getShortAnswerController(String problemId) {
+    return _shortAnswerControllers.putIfAbsent(
+      problemId,
+      () => TextEditingController(text: _textAnswersByProblem[problemId] ?? ''),
+    );
+  }
+
+  List<TextEditingController> _getBlankControllers(String problemId, int count) {
+    final existing = _blankControllers[problemId];
+    if (existing != null && existing.length == count) {
+      return existing;
+    }
+    if (existing != null) {
+      for (final controller in existing) {
+        controller.dispose();
+      }
+    }
+    final initialAnswers = _currentProblem?.problemId == problemId
+        ? (_answer ?? const <String>[])
+        : const <String>[];
+    final controllers = List<TextEditingController>.generate(
+      count,
+      (i) => TextEditingController(
+        text: i < initialAnswers.length ? initialAnswers[i] : '',
+      ),
+    );
+    _blankControllers[problemId] = controllers;
+    return controllers;
+  }
+
+  void _disposeAnswerControllers() {
+    for (final controller in _shortAnswerControllers.values) {
+      controller.dispose();
+    }
+    _shortAnswerControllers.clear();
+    for (final list in _blankControllers.values) {
+      for (final controller in list) {
+        controller.dispose();
+      }
+    }
+    _blankControllers.clear();
+  }
 
   String? get _currentProblemId => _currentProblem?.problemId;
 
@@ -151,6 +205,8 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
                     'cover': slide.cover,
                     'coverAlt': slide.coverAlt,
                     'thumbnail': slide.thumbnail,
+                    'shapes': slide.shapes,
+                    'note': slide.note,
                     'problem': slide.problem,
                   })
               .toList();
@@ -256,10 +312,19 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   String _getProblemTypeLabel(int type) {
     return ProblemType.fromId(type).label;
   }
+
+  String get _pptTitle =>
+      _currentPresentationTitle?.isNotEmpty == true
+          ? _currentPresentationTitle!
+          : widget.title;
+
+  Future<void> _analyzeCurrentProblem();
+
+  Widget _buildProblemAiSection();
 }
 
 class _PresentationPageState extends _PresentationPageStateBase
-    with _ConnectMixin, _TimelineMixin, _PptViewMixin {
+    with _ConnectMixin, _TimelineMixin, _PptViewMixin, _AiAssistantMixin {
   @override
   void initState() {
     super.initState();
@@ -279,6 +344,8 @@ class _PresentationPageState extends _PresentationPageStateBase
     }
 
     _countdownTimer?.cancel();
+    _problemAnalysisCancelToken?.cancel('page_disposed');
+    _disposeAnswerControllers();
     _ws?.close();
     _pageController.dispose();
     _scrollController.dispose();
@@ -357,6 +424,18 @@ class _PresentationPageState extends _PresentationPageStateBase
       child: Scaffold(
         appBar: _isFullScreen ? null : AppBar(
         title: Text(widget.title),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.auto_awesome),
+            tooltip: 'AI 讲解当前页 PPT',
+            onPressed: _slides.isEmpty ? null : _showSlideAiAssistant,
+          ),
+          IconButton(
+            icon: const Icon(Icons.tune),
+            tooltip: '大模型设置',
+            onPressed: _openLlmSettings,
+          ),
+        ],
       ),
       body: _isLoading
           ? const Center(

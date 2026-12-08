@@ -333,27 +333,53 @@ mixin _PptViewMixin on _PresentationPageStateBase {
             ),
             const SizedBox(height: 16),
             _buildAnswerOptions(),
-            if ((_currentProblem != null && _unlockedProblemIds.contains(_currentProblem!.problemId)) ||
-                (_timelineProblemId != null && _unlockedProblemIds.contains(_timelineProblemId!))) ...[
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _analyzingProblemId == _currentProblem!.problemId
+                      ? null
+                      : _analyzeCurrentProblem,
+                  icon: _analyzingProblemId == _currentProblem!.problemId
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.auto_awesome, size: 18),
+                  label: Text(
+                    _analyzingProblemId == _currentProblem!.problemId
+                        ? '解析中...'
+                        : 'AI 解析',
+                  ),
+                ),
+                if ((_currentProblem != null &&
+                        _unlockedProblemIds.contains(_currentProblem!.problemId)) ||
+                    (_timelineProblemId != null &&
+                        _unlockedProblemIds.contains(_timelineProblemId!))) ...[
+                  const SizedBox(width: 12),
                   ElevatedButton(
-                    onPressed: () async {await _submitAnswer();},
+                    onPressed: () async {
+                      await _submitAnswer();
+                    },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Theme.of(context).colorScheme.primary,
                       foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 12,
+                      ),
                     ),
                     child: const Text(
                       '提交',
                       style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                     ),
-                  )
-                ]
-              ),
-            ],
+                  ),
+                ],
+              ],
+            ),
+            _buildProblemAiSection(),
           ],
         ],
       ),
@@ -472,6 +498,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     switch (_currentProblem!.problemType) {
       case 1: // 单选题 // 判断题在PPT是单选题
       case 3: // 投票题
+      case 6: // 判断题
         return _buildChoiceOptions();
       case 2: // 多选题
         return _buildMultipleChoiceOptions();
@@ -544,6 +571,9 @@ mixin _PptViewMixin on _PresentationPageStateBase {
   }
 
   Widget _buildShortAnswerInputs() {
+    final problemId = _currentProblem!.problemId;
+    final controller = _getShortAnswerController(problemId);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -552,6 +582,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
           children: [
             Expanded(
               child: TextField(
+                controller: controller,
                 decoration: const InputDecoration(
                   hintText: '请输入答案',
                   border: OutlineInputBorder(),
@@ -596,10 +627,13 @@ mixin _PptViewMixin on _PresentationPageStateBase {
   Widget _buildFillBlankInputs() {
     if (_currentProblem == null) return const SizedBox.shrink();
 
+    final problemId = _currentProblem!.problemId;
     final blanks = _currentProblem!.blanks;
 
     if (blanks.isEmpty) {
+      final controllers = _getBlankControllers(problemId, 1);
       return TextField(
+        controller: controllers.first,
         decoration: const InputDecoration(
           hintText: '请输入答案',
           border: OutlineInputBorder(),
@@ -610,6 +644,8 @@ mixin _PptViewMixin on _PresentationPageStateBase {
       );
     }
 
+    final controllers = _getBlankControllers(problemId, blanks.length);
+
     // 多个填空，显示多个输入框
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -618,6 +654,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextField(
+            controller: controllers[index],
             decoration: InputDecoration(
               labelText: '填空${blank.num}',
               hintText: '请输入第${blank.num}个空的答案',
@@ -705,11 +742,6 @@ mixin _PptViewMixin on _PresentationPageStateBase {
       }).toList(),
     );
   }
-
-  String get _pptTitle =>
-      _currentPresentationTitle?.isNotEmpty == true
-          ? _currentPresentationTitle!
-          : widget.title;
 
   double? get _downloadProgress =>
       _isDownloading && _downloadTotal > 0

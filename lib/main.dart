@@ -9,6 +9,7 @@ import 'package:flutter_bmflocation/flutter_bmflocation.dart';
 
 import './pages/accounts.dart';
 import './pages/courses/list.dart';
+import './pages/llm_settings.dart';
 import './pages/login.dart';
 import './api/api_service.dart';
 import './session/cookie.dart';
@@ -128,6 +129,7 @@ class MyApp extends StatelessWidget {
           routes: {
             '/accounts': (context) => const AccountsPage(),
             '/login': (context) => const LoginPage(),
+            '/llm_settings': (context) => const LlmSettingsPage(),
           },
         );
       }

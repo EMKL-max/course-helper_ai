@@ -19,8 +19,6 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: android
-          - os: macos-latest
-            platform: ios
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -62,12 +60,21 @@ jobs:
 
       - name: Setup Android signing (Android only)
         if: matrix.platform == 'android'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/anerycoft.jks
-          echo "storePassword=${{ secrets.STORE_PASSWORD }}" > android/key.properties
-          echo "keyPassword=${{ secrets.KEY_PASSWORD }}" >> android/key.properties
-          echo "keyAlias=${{ secrets.KEY_ALIAS }}" >> android/key.properties
-          echo "storeFile=../anerycoft.jks" >> android/key.properties
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > android/anerycoft.jks
+            echo "storePassword=$STORE_PASSWORD" > android/key.properties
+            echo "keyPassword=$KEY_PASSWORD" >> android/key.properties
+            echo "keyAlias=$KEY_ALIAS" >> android/key.properties
+            echo "storeFile=../anerycoft.jks" >> android/key.properties
+          else
+            echo "No KEYSTORE_BASE64 secret found; falling back to debug signing."
+          fi
 
       - name: Align deployment target (iOS only)
         if: matrix.platform == 'ios'
