@@ -7,9 +7,11 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:disable_battery_optimization/disable_battery_optimization.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart' show SharePlus, ShareParams;
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show WebSocket, File;
+import 'dart:io' show WebSocket, File, Directory, Platform;
 import 'dart:typed_data';
 
 import '../../api/course.dart';
@@ -25,6 +27,7 @@ import '../../push/notification.dart';
 import '../../utils/logger.dart';
 import '../../utils/storage.dart';
 import '../../utils/time.dart';
+import '../../utils/zip_builder.dart';
 import '../llm_settings.dart';
 import '../widget/image_thumbnail.dart';
 

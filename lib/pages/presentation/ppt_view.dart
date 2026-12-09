@@ -206,10 +206,10 @@ mixin _PptViewMixin on _PresentationPageStateBase {
       height: 24,
       child: progress != null
           ? Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(2),
               child: CircularProgressIndicator(
                 value: progress,
-                strokeWidth: 3,
+                strokeWidth: 2.5,
                 color: Colors.white,
                 backgroundColor: Colors.white24,
               ),
@@ -767,27 +767,127 @@ mixin _PptViewMixin on _PresentationPageStateBase {
       items: const [
         PopupMenuItem<String>(
           value: 'current',
-          child: Text('下载当前页'),
+          child: Row(
+            children: [
+              Icon(Icons.image_outlined, size: 18),
+              SizedBox(width: 8),
+              Text('下载当前页'),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'select',
+          child: Row(
+            children: [
+              Icon(Icons.checklist, size: 18),
+              SizedBox(width: 8),
+              Text('选择页面保存 / 打包'),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'zip_all',
+          child: Row(
+            children: [
+              Icon(Icons.folder_zip_outlined, size: 18),
+              SizedBox(width: 8),
+              Text('打包下载全部 (ZIP)'),
+            ],
+          ),
         ),
         PopupMenuItem<String>(
           value: 'all',
-          child: Text('下载所有页'),
+          child: Row(
+            children: [
+              Icon(Icons.photo_library_outlined, size: 18),
+              SizedBox(width: 8),
+              Text('保存全部到相册'),
+            ],
+          ),
         ),
       ],
     );
 
     if (result == 'current') {
       await _downloadCurrentPage();
+    } else if (result == 'select') {
+      await _showSelectSlidesExportSheet();
+    } else if (result == 'zip_all') {
+      final allIndices = List<int>.generate(_slides.length, (i) => i);
+      await _packageSlidesToZip(allIndices);
     } else if (result == 'all') {
       await _downloadAllPages();
     }
   }
 
-  Future<void> _downloadCurrentPage() async {
-    String? cover;
-    if (_slides.isNotEmpty && _currentSlideIndex < _slides.length) {
-      cover = _slides[_currentSlideIndex]['coverAlt'] as String?;
+  String? _resolveDownloadImageUrl(int slideIndex) {
+    if (slideIndex < 0 || slideIndex >= _slides.length) return null;
+    final slide = _slides[slideIndex];
+    final coverAlt = (slide['coverAlt'] as String?)?.trim();
+    if (coverAlt != null && coverAlt.isNotEmpty) return coverAlt;
+    final cover = (slide['cover'] as String?)?.trim();
+    if (cover != null && cover.isNotEmpty) return cover;
+    return null;
+  }
+
+  String _detectImageExtension(Uint8List bytes) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'png';
     }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46) {
+      return 'webp';
+    }
+    return 'jpg';
+  }
+
+  String _sanitizeFileName(String raw) {
+    final cleaned = raw
+        .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]+'), '_')
+        .trim();
+    return cleaned.isEmpty ? 'PPT' : cleaned;
+  }
+
+  Future<void> _showSelectSlidesExportSheet() async {
+    if (_slides.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前没有可保存的 PPT 页面')),
+        );
+      }
+      return;
+    }
+
+    final selection = await showModalBottomSheet<_SlideExportSelection>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) {
+        return _SlideSelectBottomSheet(
+          slides: _slides,
+          currentSlideIndex: _currentSlideIndex,
+        );
+      },
+    );
+
+    if (selection == null || selection.indices.isEmpty || !mounted) return;
+
+    if (selection.mode == _SlideExportMode.zip) {
+      await _packageSlidesToZip(selection.indices);
+    } else {
+      await _downloadSlidesToGallery(selection.indices);
+    }
+  }
+
+  Future<void> _downloadCurrentPage() async {
+    final cover = _resolveDownloadImageUrl(_currentSlideIndex);
     if (cover == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -814,14 +914,22 @@ mixin _PptViewMixin on _PresentationPageStateBase {
   }
 
   Future<void> _downloadAllPages() async {
+    final allIndices = List<int>.generate(_slides.length, (i) => i);
+    await _downloadSlidesToGallery(allIndices);
+  }
+
+  Future<void> _downloadSlidesToGallery(List<int> indices) async {
     if (_isDownloading) return;
 
-    final covers = _slides
-        .map((slide) => slide['coverAlt'] as String?)
-        .whereType<String>()
-        .toList();
+    final targets = <MapEntry<int, String>>[];
+    for (final idx in indices) {
+      final url = _resolveDownloadImageUrl(idx);
+      if (url != null) {
+        targets.add(MapEntry(idx, url));
+      }
+    }
 
-    if (covers.isEmpty) {
+    if (targets.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('没有可下载的页面')),
@@ -833,21 +941,24 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     setState(() {
       _isDownloading = true;
       _downloadedCount = 0;
-      _downloadTotal = covers.length;
+      _downloadTotal = targets.length;
     });
 
     int success = 0;
-    final relativePath = 'Pictures/$_pptTitle';
-    for (int i = 0; i < covers.length; i++) {
+    final relativePath = 'Pictures/${_sanitizeFileName(_pptTitle)}';
+    final padWidth = _slides.length >= 100 ? 3 : 2;
+    for (int i = 0; i < targets.length; i++) {
+      final slideIdx = targets[i].key;
+      final url = targets[i].value;
       try {
         await _saveSlide(
-          covers[i],
-          title: '${i + 1}',
+          url,
+          title: (slideIdx + 1).toString().padLeft(padWidth, '0'),
           relativePath: relativePath,
         );
         success++;
       } catch (e) {
-        logger.e('保存第 ${i + 1} 页失败：$e');
+        logger.e('保存第 ${slideIdx + 1} 页失败：$e');
       }
       if (mounted) {
         setState(() {
@@ -861,9 +972,125 @@ mixin _PptViewMixin on _PresentationPageStateBase {
         _isDownloading = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已保存 $success/${covers.length} 页')),
+        SnackBar(content: Text('已保存 $success/${targets.length} 页到相册')),
       );
     }
+  }
+
+  Future<void> _packageSlidesToZip(List<int> indices) async {
+    if (_isDownloading) return;
+
+    final targets = <MapEntry<int, String>>[];
+    for (final idx in indices) {
+      final url = _resolveDownloadImageUrl(idx);
+      if (url != null) {
+        targets.add(MapEntry(idx, url));
+      }
+    }
+
+    if (targets.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('没有可打包的页面')),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      _isDownloading = true;
+      _downloadedCount = 0;
+      _downloadTotal = targets.length;
+    });
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('正在打包 ${targets.length} 页 PPT...')),
+      );
+    }
+
+    final entries = <ZipEntryData>[];
+    final padWidth = _slides.length >= 100 ? 3 : 2;
+    final safeTitle = _sanitizeFileName(_pptTitle);
+
+    try {
+      for (int i = 0; i < targets.length; i++) {
+        final slideIdx = targets[i].key;
+        final url = targets[i].value;
+        try {
+          final file = await DefaultCacheManager().getSingleFile(url);
+          final bytes = await file.readAsBytes();
+          final ext = _detectImageExtension(bytes);
+          final pageLabel = (slideIdx + 1).toString().padLeft(padWidth, '0');
+          entries.add(ZipEntryData(name: '${safeTitle}_$pageLabel.$ext', bytes: bytes));
+        } catch (e) {
+          logger.e('打包第 ${slideIdx + 1} 页失败：$e');
+        }
+        if (mounted) {
+          setState(() {
+            _downloadedCount = i + 1;
+          });
+        }
+      }
+
+      if (entries.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('打包失败：未能获取到 PPT 图片')),
+          );
+        }
+        return;
+      }
+
+      final zipBytes = ZipBuilder.build(entries);
+      final baseDir = await _resolveExportDirectory();
+      final exportDir = Directory('${baseDir.path}${Platform.pathSeparator}ppt_exports');
+      if (!await exportDir.exists()) {
+        await exportDir.create(recursive: true);
+      }
+
+      final suffix = entries.length == _slides.length
+          ? '全部${entries.length}页'
+          : '已选${entries.length}页';
+      final fileName = '${safeTitle}_$suffix.zip';
+      final zipFile = File('${exportDir.path}${Platform.pathSeparator}$fileName');
+      await zipFile.writeAsBytes(zipBytes, flush: true);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已打包 ${entries.length} 页：$fileName')),
+        );
+      }
+
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(zipFile.path, mimeType: 'application/zip')],
+          subject: fileName,
+          text: '$_pptTitle（共 ${entries.length} 页）',
+        ),
+      );
+    } catch (e) {
+      logger.e('打包 PPT 失败：$e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打包失败: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDownloading = false;
+        });
+      }
+    }
+  }
+
+  Future<Directory> _resolveExportDirectory() async {
+    try {
+      final external = await getExternalStorageDirectory();
+      if (external != null) return external;
+    } catch (_) {}
+    return getTemporaryDirectory();
   }
 
   Future<void> _saveSlide(
@@ -880,6 +1107,454 @@ mixin _PptViewMixin on _PresentationPageStateBase {
       filename: '$title.jpg',
       title: title,
       relativePath: relativePath,
+    );
+  }
+}
+
+enum _SlideExportMode { gallery, zip }
+
+class _SlideExportSelection {
+  final List<int> indices;
+  final _SlideExportMode mode;
+
+  const _SlideExportSelection({
+    required this.indices,
+    required this.mode,
+  });
+}
+
+class _SlideSelectBottomSheet extends StatefulWidget {
+  final List<Map<String, dynamic>> slides;
+  final int currentSlideIndex;
+
+  const _SlideSelectBottomSheet({
+    required this.slides,
+    required this.currentSlideIndex,
+  });
+
+  @override
+  State<_SlideSelectBottomSheet> createState() => _SlideSelectBottomSheetState();
+}
+
+class _SlideSelectBottomSheetState extends State<_SlideSelectBottomSheet> {
+  late final Set<int> _selectedIndices;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedIndices = {
+      if (widget.currentSlideIndex >= 0 &&
+          widget.currentSlideIndex < widget.slides.length)
+        widget.currentSlideIndex,
+    };
+  }
+
+  bool get _hasProblemSlides =>
+      widget.slides.any((s) => s['problem'] != null);
+
+  void _selectAll() {
+    setState(() {
+      _selectedIndices
+        ..clear()
+        ..addAll(List<int>.generate(widget.slides.length, (i) => i));
+    });
+  }
+
+  void _clearAll() {
+    setState(() {
+      _selectedIndices.clear();
+    });
+  }
+
+  void _invertSelection() {
+    setState(() {
+      final next = <int>{};
+      for (int i = 0; i < widget.slides.length; i++) {
+        if (!_selectedIndices.contains(i)) {
+          next.add(i);
+        }
+      }
+      _selectedIndices
+        ..clear()
+        ..addAll(next);
+    });
+  }
+
+  void _selectProblemSlides() {
+    setState(() {
+      _selectedIndices.clear();
+      for (int i = 0; i < widget.slides.length; i++) {
+        if (widget.slides[i]['problem'] != null) {
+          _selectedIndices.add(i);
+        }
+      }
+    });
+  }
+
+  Future<void> _showRangeSelectDialog() async {
+    final controller = TextEditingController();
+    final total = widget.slides.length;
+
+    try {
+      final input = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) {
+          return AlertDialog(
+            title: const Text('按页码范围选择'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '共 $total 页，支持单页或区间（逗号/空格分隔），例如：1, 3, 5-10',
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    hintText: '例如：1-10, 15, 20-25',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+                child: const Text('确定'),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (input == null || input.trim().isEmpty || !mounted) return;
+
+      final parsed = <int>{};
+      final normalized = input
+          .replaceAll('，', ',')
+          .replaceAll('、', ',')
+          .replaceAll('～', '-')
+          .replaceAll('~', '-')
+          .replaceAll('—', '-');
+      final tokens = normalized.split(RegExp(r'[,\s]+'));
+
+      for (final token in tokens) {
+        final t = token.trim();
+        if (t.isEmpty) continue;
+        if (t.contains('-')) {
+          final parts = t.split('-');
+          if (parts.length == 2) {
+            final start = int.tryParse(parts[0].trim());
+            final end = int.tryParse(parts[1].trim());
+            if (start != null && end != null) {
+              final lo = (start < end ? start : end).clamp(1, total).toInt();
+              final hi = (start > end ? start : end).clamp(1, total).toInt();
+              for (int p = lo; p <= hi; p++) {
+                parsed.add(p - 1);
+              }
+            }
+          }
+        } else {
+          final page = int.tryParse(t);
+          if (page != null && page >= 1 && page <= total) {
+            parsed.add(page - 1);
+          }
+        }
+      }
+
+      if (parsed.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未识别到有效页码，请检查输入格式')),
+        );
+        return;
+      }
+
+      setState(() {
+        _selectedIndices
+          ..clear()
+          ..addAll(parsed);
+      });
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  void _confirm(_SlideExportMode mode) {
+    final sorted = _selectedIndices.toList()..sort();
+    Navigator.of(context).pop(
+      _SlideExportSelection(indices: sorted, mode: mode),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final total = widget.slides.length;
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.8,
+      minChildSize: 0.5,
+      maxChildSize: 0.95,
+      expand: false,
+      builder: (context, scrollController) {
+        return Column(
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: colorScheme.outlineVariant,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 4),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '选择要保存的 PPT 页面',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Row(
+                children: [
+                  ActionChip(
+                    label: const Text('全选'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _selectAll,
+                  ),
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    label: const Text('清空'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _clearAll,
+                  ),
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    label: const Text('反选'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _invertSelection,
+                  ),
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    avatar: const Icon(Icons.pin_outlined, size: 16),
+                    label: const Text('按页码范围'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _showRangeSelectDialog,
+                  ),
+                  if (_hasProblemSlides) ...[
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      avatar: const Icon(Icons.quiz_outlined, size: 16),
+                      label: const Text('仅选含题页'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _selectProblemSlides,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: GridView.builder(
+                controller: scrollController,
+                padding: const EdgeInsets.all(12),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: isLandscape ? 3 : 2,
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 10,
+                  childAspectRatio: 16 / 10.5,
+                ),
+                itemCount: total,
+                itemBuilder: (context, index) {
+                  final slide = widget.slides[index];
+                  final selected = _selectedIndices.contains(index);
+                  final hasProblem = slide['problem'] != null;
+                  final thumb = ((slide['thumbnail'] as String?)?.trim().isNotEmpty == true
+                          ? slide['thumbnail']
+                          : (slide['coverAlt'] as String?)?.trim().isNotEmpty == true
+                              ? slide['coverAlt']
+                              : slide['cover'])
+                      as String?;
+
+                  return GestureDetector(
+                    onTap: () {
+                      setState(() {
+                        if (selected) {
+                          _selectedIndices.remove(index);
+                        } else {
+                          _selectedIndices.add(index);
+                        }
+                      });
+                    },
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: selected
+                              ? colorScheme.primary
+                              : colorScheme.outlineVariant,
+                          width: selected ? 2.5 : 1,
+                        ),
+                        color: colorScheme.surfaceContainerHighest,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (thumb != null && thumb.isNotEmpty)
+                            Image.network(
+                              thumb,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => const Center(
+                                child: Icon(Icons.broken_image_outlined),
+                              ),
+                            )
+                          else
+                            const Center(
+                              child: Icon(Icons.image_not_supported_outlined),
+                            ),
+                          if (selected)
+                            Container(
+                              color: colorScheme.primary.withValues(alpha: 0.18),
+                            ),
+                          Positioned(
+                            left: 6,
+                            bottom: 6,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.65),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                index == widget.currentSlideIndex
+                                    ? '第 ${index + 1} 页 · 当前'
+                                    : '第 ${index + 1} 页',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (hasProblem)
+                            Positioned(
+                              left: 6,
+                              top: 6,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colorScheme.tertiary,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '题',
+                                  style: TextStyle(
+                                    color: colorScheme.onTertiary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            right: 6,
+                            top: 6,
+                            child: Container(
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: selected
+                                    ? colorScheme.primary
+                                    : Colors.black.withValues(alpha: 0.45),
+                                border: Border.all(
+                                  color: Colors.white,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: selected
+                                  ? Icon(
+                                      Icons.check,
+                                      size: 16,
+                                      color: colorScheme.onPrimary,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: Row(
+                children: [
+                  Text(
+                    '已选 ${_selectedIndices.length}/$total 页',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const Spacer(),
+                  OutlinedButton.icon(
+                    onPressed: _selectedIndices.isEmpty
+                        ? null
+                        : () => _confirm(_SlideExportMode.gallery),
+                    icon: const Icon(Icons.photo_library_outlined, size: 18),
+                    label: const Text('存相册'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    onPressed: _selectedIndices.isEmpty
+                        ? null
+                        : () => _confirm(_SlideExportMode.zip),
+                    icon: const Icon(Icons.folder_zip_outlined, size: 18),
+                    label: const Text('打包下载'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
