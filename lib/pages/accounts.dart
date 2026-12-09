@@ -648,7 +648,10 @@ class _AccountsPageState extends State<AccountsPage> with TickerProviderStateMix
                     TextButton.icon(
                       onPressed: () async {
                         Navigator.of(dialogContext).pop();
-                        await Update.checkUpdate(ignoreSkip: true);
+                        await Update.checkUpdate(
+                          ignoreSkip: true,
+                          showFeedback: true,
+                        );
                       },
                       icon: const Icon(Icons.system_update_alt, size: 18),
                       label: const Text('检查更新'),

@@ -19,6 +19,7 @@ import './utils/storage.dart';
 import './utils/logger.dart';
 import 'push/easemob.dart';
 import 'push/notification.dart';
+import 'push/update.dart';
 
 // 赞助对话框显示状态键
 const _hasSponsoredKey = 'has_sponsored';
@@ -165,6 +166,7 @@ class _MainPageState extends State<MainPage> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       (coursesPageKey.currentState as dynamic)?.onVisibilityChanged(true);
+      Update.checkUpdate();
       _showSponsorDialog();
     });
   }

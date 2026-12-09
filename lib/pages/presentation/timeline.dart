@@ -143,8 +143,18 @@ mixin _TimelineMixin on _PresentationPageStateBase {
         icon = Icons.info;
     }
 
+    final isPresentationEvent = event.type == 'event' &&
+        (event.code == 'SHOW_PRESENTATION' ||
+            event.code == 'START_PRESENTATION') &&
+        event.presentationId != null &&
+        event.presentationId!.isNotEmpty;
+
     return GestureDetector(
-      onTap: event.type == 'problem' ? () => _handleTimelineProblemClick(event) : null,
+      onTap: event.type == 'problem'
+          ? () => _handleTimelineProblemClick(event)
+          : isPresentationEvent
+              ? () => _loadPresentation(event.presentationId!)
+              : null,
       child: Container(
         margin: const EdgeInsets.only(bottom: 8),
         child: Row(
@@ -192,7 +202,7 @@ mixin _TimelineMixin on _PresentationPageStateBase {
                             ),
                           ),
                         ),
-                        if (event.type == 'problem')
+                        if (event.type == 'problem' || isPresentationEvent)
                           Icon(
                             Icons.arrow_forward_ios,
                             size: 14,

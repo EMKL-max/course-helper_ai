@@ -290,11 +290,22 @@ mixin _ConnectMixin on _PresentationPageStateBase {
             }
           }
 
+          if (timeline != null) {
+            _registerPresentationsFromTimeline(timeline);
+          }
+
           final targetPresId = latestPresId ?? presentationId;
           final targetSlideIndex = latestSlideIndex ?? slideIndex;
 
           if (targetPresId != null) {
-            await _loadPresentation(targetPresId);
+            await _loadPresentation(
+              targetPresId.toString(),
+              isLive: true,
+              initialSlideIndex:
+                  targetSlideIndex is int && targetSlideIndex > 0
+                      ? targetSlideIndex - 1
+                      : 0,
+            );
             if (targetSlideIndex != null && targetSlideIndex > 0) {
               _toSlide(targetSlideIndex, animate: false);
             }
@@ -342,13 +353,26 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           break;
 
         case 'showpresentation':
-          final presentationId = data['presentation'];
+          final presentationId = data['presentation']?.toString();
           final slideIndex = data['slideindex'];
           final timeline = data['timeline'] as List?;
           // final shownow = data['shownow'] ?? false;
 
-          if (presentationId != null && presentationId != _currentPresentationId) {
-            await _loadPresentation(presentationId);
+          if (timeline != null) {
+            _registerPresentationsFromTimeline(timeline);
+          }
+
+          final switchedDeck = presentationId != null &&
+              presentationId != _currentPresentationId &&
+              _currentPresentationId != null;
+
+          if (presentationId != null) {
+            await _loadPresentation(
+              presentationId,
+              isLive: true,
+              initialSlideIndex:
+                  slideIndex is int && slideIndex > 0 ? slideIndex - 1 : 0,
+            );
           }
 
           if (slideIndex != null) {
@@ -357,6 +381,14 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
           if (timeline != null) {
             _addTimelineEvents(timeline);
+          }
+
+          if (switchedDeck && _presentationOrder.length > 1 && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('老师已切换新课件，点击左上角页码可随时回看之前 PPT'),
+              ),
+            );
           }
           break;
 
@@ -465,15 +497,33 @@ mixin _ConnectMixin on _PresentationPageStateBase {
   }) {
     int? matchedSlideIndex;
     Problem? matchedProblem;
+    String? matchedPresId = _currentPresentationId;
 
     if (problemId != null) {
+      // 先查当前展示的课件，再查老师正在讲的课件缓存
       for (int i = 0; i < _slides.length; i++) {
         final p = _slides[i]['problem'] as Problem?;
         if (p != null && p.problemId == problemId) {
           matchedSlideIndex = i;
           matchedProblem = problemDt != null ? p.copyWith(dt: problemDt) : p;
           _slides[i]['problem'] = matchedProblem;
+          matchedPresId = _currentPresentationId;
           break;
+        }
+      }
+      if (matchedProblem == null && _livePresentationId != null) {
+        final liveCache = _presentationCache[_livePresentationId!];
+        if (liveCache != null) {
+          for (int i = 0; i < liveCache.slides.length; i++) {
+            final p = liveCache.slides[i]['problem'] as Problem?;
+            if (p != null && p.problemId == problemId) {
+              matchedSlideIndex = i;
+              matchedProblem = problemDt != null ? p.copyWith(dt: problemDt) : p;
+              liveCache.slides[i]['problem'] = matchedProblem;
+              matchedPresId = liveCache.id;
+              break;
+            }
+          }
         }
       }
     }
@@ -536,8 +586,16 @@ mixin _ConnectMixin on _PresentationPageStateBase {
         }
         if (!mounted) return;
 
+        if (matchedPresId != null && matchedPresId != _currentPresentationId) {
+          await _loadPresentation(
+            matchedPresId,
+            initialSlideIndex: matchedSlideIndex,
+          );
+        }
+        if (!mounted) return;
+
         if (matchedSlideIndex != null) {
-          _toSlide(matchedSlideIndex + 1);
+          _jumpToSlideIndex(matchedSlideIndex);
           setState(() {
             if (matchedProblem != null) {
               _currentProblem = matchedProblem;

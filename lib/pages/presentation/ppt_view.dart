@@ -85,7 +85,9 @@ mixin _PptViewMixin on _PresentationPageStateBase {
         top: 16,
         child: _buildPageIndicator(),
       ),
-      if (_slides.isNotEmpty && _currentSlideIndex != _currentLessonSlideIndex)
+      if (_slides.isNotEmpty &&
+          (!_isViewingLivePresentation ||
+              _currentSlideIndex != _currentLessonSlideIndex))
         Positioned(
           left: 16,
           bottom: 12,
@@ -112,12 +114,15 @@ mixin _PptViewMixin on _PresentationPageStateBase {
 
   Widget _buildBackToLiveButton() {
     final colorScheme = Theme.of(context).colorScheme;
+    final label = !_isViewingLivePresentation
+        ? '回到讲课课件'
+        : '回到当前页 (${_currentLessonSlideIndex + 1})';
     return Material(
       color: colorScheme.primaryContainer.withValues(alpha: 0.92),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => _jumpToSlideIndex(_currentLessonSlideIndex),
+        onTap: _returnToLiveSlide,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           child: Row(
@@ -130,7 +135,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
               ),
               const SizedBox(width: 4),
               Text(
-                '回到当前页 (${_currentLessonSlideIndex + 1})',
+                label,
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -146,6 +151,15 @@ mixin _PptViewMixin on _PresentationPageStateBase {
 
   Widget _buildPageIndicator() {
     final colorScheme = Theme.of(context).colorScheme;
+    final deckIndex = _currentPresentationId == null
+        ? -1
+        : _presentationOrder.indexOf(_currentPresentationId!);
+    final deckPrefix = (_presentationOrder.length > 1 && deckIndex >= 0)
+        ? '课件${deckIndex + 1} · '
+        : '';
+    final isAtLive = _isViewingLivePresentation &&
+        _currentSlideIndex == _currentLessonSlideIndex;
+
     return Material(
       color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.92),
       borderRadius: BorderRadius.circular(12),
@@ -160,7 +174,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_currentSlideIndex == _currentLessonSlideIndex)
+              if (isAtLive)
                 RichText(
                   text: TextSpan(
                     style: const TextStyle(
@@ -169,7 +183,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
                     ),
                     children: [
                       TextSpan(
-                        text: '当前 ',
+                        text: '${deckPrefix}当前 ',
                         style: TextStyle(
                           color: colorScheme.primary,
                         ),
@@ -185,7 +199,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
                 )
               else
                 Text(
-                  '${_currentSlideIndex + 1}/$_totalCount',
+                  '$deckPrefix${_currentSlideIndex + 1}/$_totalCount',
                   style: TextStyle(
                     color: colorScheme.onSurfaceVariant,
                     fontSize: 12,
@@ -208,7 +222,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
   Future<void> _showSlideDirectorySheet() async {
     if (_slides.isEmpty) return;
 
-    final selectedIndex = await showModalBottomSheet<int>(
+    final action = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -218,7 +232,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
             MediaQuery.of(sheetContext).orientation == Orientation.landscape;
 
         return DraggableScrollableSheet(
-          initialChildSize: 0.75,
+          initialChildSize: 0.78,
           minChildSize: 0.45,
           maxChildSize: 0.94,
           expand: false,
@@ -235,23 +249,30 @@ mixin _PptViewMixin on _PresentationPageStateBase {
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
                   child: Row(
                     children: [
-                      Text(
-                        'PPT 目录（共 ${_slides.length} 页）',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+                      Expanded(
+                        child: Text(
+                          'PPT 目录（共 ${_slides.length} 页）',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                      const Spacer(),
-                      if (_currentSlideIndex != _currentLessonSlideIndex)
+                      if (!_isViewingLivePresentation ||
+                          _currentSlideIndex != _currentLessonSlideIndex)
                         TextButton.icon(
-                          onPressed: () =>
-                              Navigator.of(sheetContext).pop(_currentLessonSlideIndex),
+                          onPressed: () => Navigator.of(sheetContext).pop({
+                            'type': 'live',
+                          }),
                           icon: const Icon(Icons.my_location, size: 16),
-                          label: Text('回第 ${_currentLessonSlideIndex + 1} 页'),
+                          label: Text(
+                            _isViewingLivePresentation
+                                ? '回第 ${_currentLessonSlideIndex + 1} 页'
+                                : '回讲课课件',
+                          ),
                         ),
                       IconButton(
                         icon: const Icon(Icons.close),
@@ -260,6 +281,46 @@ mixin _PptViewMixin on _PresentationPageStateBase {
                     ],
                   ),
                 ),
+                if (_presentationOrder.length > 1) ...[
+                  SizedBox(
+                    height: 44,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      itemCount: _presentationOrder.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, i) {
+                        final presId = _presentationOrder[i];
+                        final isSelected = presId == _currentPresentationId;
+                        final isLiveDeck = presId == _livePresentationId;
+                        final title = _getPresentationDisplayTitle(presId);
+                        final shortTitle = title.length > 14
+                            ? '${title.substring(0, 14)}...'
+                            : title;
+                        final chipText = isLiveDeck
+                            ? '课件${i + 1}: $shortTitle (讲课中)'
+                            : '课件${i + 1}: $shortTitle';
+
+                        return ChoiceChip(
+                          label: Text(
+                            chipText,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          selected: isSelected,
+                          onSelected: (_) {
+                            if (!isSelected) {
+                              Navigator.of(sheetContext).pop({
+                                'type': 'deck',
+                                'presentationId': presId,
+                              });
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                ],
                 const Divider(height: 1),
                 Expanded(
                   child: GridView.builder(
@@ -275,7 +336,8 @@ mixin _PptViewMixin on _PresentationPageStateBase {
                     itemBuilder: (context, index) {
                       final slide = _slides[index];
                       final isViewing = index == _currentSlideIndex;
-                      final isLive = index == _currentLessonSlideIndex;
+                      final isLive = _isViewingLivePresentation &&
+                          index == _currentLessonSlideIndex;
                       final hasProblem = slide['problem'] != null;
                       final thumb = ((slide['thumbnail'] as String?)?.trim().isNotEmpty == true
                               ? slide['thumbnail']
@@ -285,7 +347,10 @@ mixin _PptViewMixin on _PresentationPageStateBase {
                           as String?;
 
                       return GestureDetector(
-                        onTap: () => Navigator.of(sheetContext).pop(index),
+                        onTap: () => Navigator.of(sheetContext).pop({
+                          'type': 'slide',
+                          'index': index,
+                        }),
                         child: Container(
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(10),
@@ -396,8 +461,20 @@ mixin _PptViewMixin on _PresentationPageStateBase {
       },
     );
 
-    if (selectedIndex != null && mounted) {
-      _jumpToSlideIndex(selectedIndex);
+    if (action == null || !mounted) return;
+    final type = action['type'];
+    if (type == 'live') {
+      await _returnToLiveSlide();
+    } else if (type == 'deck') {
+      final presId = action['presentationId'] as String?;
+      if (presId != null) {
+        await _loadPresentation(presId);
+      }
+    } else if (type == 'slide') {
+      final idx = action['index'] as int?;
+      if (idx != null) {
+        _jumpToSlideIndex(idx);
+      }
     }
   }
 

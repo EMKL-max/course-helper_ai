@@ -59,6 +59,18 @@ enum _WsConnectionState {
   finished,
 }
 
+class _CachedPresentation {
+  final String id;
+  final String title;
+  final List<Map<String, dynamic>> slides;
+
+  const _CachedPresentation({
+    required this.id,
+    required this.title,
+    required this.slides,
+  });
+}
+
 abstract class _PresentationPageStateBase extends State<PresentationPage> {
   WebSocket? _ws;
   _WsConnectionState _wsState = _WsConnectionState.connecting;
@@ -75,7 +87,53 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   List<Map<String, dynamic>> _slides = [];
   String? _currentPresentationId;
   String? _currentPresentationTitle;
+  String? _livePresentationId; // 老师当前正在播放的课件 ID
+  final Map<String, _CachedPresentation> _presentationCache = {};
+  final List<String> _presentationOrder = [];
+  final Map<String, String> _presentationTitles = {};
   final List<String> _unlockedProblemIds = [];
+
+  bool get _isViewingLivePresentation =>
+      _livePresentationId == null || _currentPresentationId == _livePresentationId;
+
+  void _registerPresentationId(String? presentationId, {String? title}) {
+    if (presentationId == null || presentationId.isEmpty) return;
+    if (!_presentationOrder.contains(presentationId)) {
+      _presentationOrder.add(presentationId);
+    }
+    if (title != null && title.trim().isNotEmpty) {
+      _presentationTitles[presentationId] = title.trim();
+    }
+  }
+
+  void _registerPresentationsFromTimeline(List timeline) {
+    for (final event in timeline) {
+      if (event is! Map) continue;
+      final pres = event['pres']?.toString();
+      if (pres == null || pres.isEmpty) continue;
+      final title = event['title']?.toString();
+      final isPresentationTitle = event['type'] == 'event' &&
+          (event['code'] == 'SHOW_PRESENTATION' ||
+              event['code'] == 'START_PRESENTATION');
+      _registerPresentationId(
+        pres,
+        title: isPresentationTitle ? title : null,
+      );
+    }
+  }
+
+  String _getPresentationDisplayTitle(String presentationId) {
+    final cached = _presentationCache[presentationId];
+    if (cached != null && cached.title.trim().isNotEmpty) {
+      return cached.title.trim();
+    }
+    final known = _presentationTitles[presentationId];
+    if (known != null && known.trim().isNotEmpty) {
+      return known.trim();
+    }
+    final idx = _presentationOrder.indexOf(presentationId);
+    return idx >= 0 ? '课件 ${idx + 1}' : '课件';
+  }
 
   bool _isLoading = false;
   bool _isInitialized = false;
@@ -207,9 +265,29 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
     });
   }
 
+  Future<void> _returnToLiveSlide() async {
+    if (_livePresentationId != null &&
+        _livePresentationId != _currentPresentationId) {
+      await _loadPresentation(
+        _livePresentationId!,
+        initialSlideIndex: _currentLessonSlideIndex,
+      );
+      return;
+    }
+    _jumpToSlideIndex(_currentLessonSlideIndex);
+  }
+
   void _toSlide(int slideIndex, {bool animate = true}) {
     final targetIndex = slideIndex - 1;
     if (targetIndex < 0) return;
+
+    // 如果当前正在回看旧课件，只更新老师最新页码，不强行打断回看
+    if (!_isViewingLivePresentation) {
+      setState(() {
+        _currentLessonSlideIndex = targetIndex;
+      });
+      return;
+    }
 
     setState(() {
       _currentLessonSlideIndex = targetIndex;
@@ -234,8 +312,50 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
     });
   }
 
-  Future<void> _loadPresentation(String presentationId) async {
-    if (_isLoading || presentationId == _currentPresentationId) return;
+  Future<void> _loadPresentation(
+    String presentationId, {
+    bool isLive = false,
+    int? initialSlideIndex,
+  }) async {
+    _registerPresentationId(presentationId);
+    if (isLive) {
+      _livePresentationId = presentationId;
+    }
+
+    if (presentationId == _currentPresentationId) {
+      if (initialSlideIndex != null &&
+          initialSlideIndex >= 0 &&
+          initialSlideIndex < _slides.length) {
+        _jumpToSlideIndex(initialSlideIndex, animate: false);
+      }
+      return;
+    }
+
+    // 优先命中本地缓存，秒切历史课件
+    final cached = _presentationCache[presentationId];
+    if (cached != null) {
+      final targetIndex = (initialSlideIndex ?? 0)
+          .clamp(0, cached.slides.isEmpty ? 0 : cached.slides.length - 1)
+          .toInt();
+      setState(() {
+        _slides = cached.slides;
+        _totalCount = cached.slides.length;
+        _currentPresentationId = cached.id;
+        _currentPresentationTitle = cached.title;
+        _currentSlideIndex = targetIndex;
+        _currentProblem = cached.slides.isNotEmpty
+            ? cached.slides[targetIndex]['problem']
+            : null;
+        _isLoading = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_pageController.hasClients) return;
+        _pageController.jumpToPage(targetIndex);
+      });
+      return;
+    }
+
+    if (_isLoading) return;
 
     setState(() {
       _isLoading = true;
@@ -245,32 +365,59 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
       final pptData = await RCCourseApi().getPresentation(presentationId);
       if (pptData != null) {
         final presentation = Presentation.fromJson(pptData);
+        final slides = presentation.slides
+            .map((slide) => {
+                  'index': slide.index,
+                  'cover': slide.cover,
+                  'coverAlt': slide.coverAlt,
+                  'thumbnail': slide.thumbnail,
+                  'shapes': slide.shapes,
+                  'note': slide.note,
+                  'problem': slide.problem,
+                })
+            .toList();
+
+        final cachedItem = _CachedPresentation(
+          id: presentationId,
+          title: presentation.title,
+          slides: slides,
+        );
+        _presentationCache[presentationId] = cachedItem;
+        if (presentation.title.trim().isNotEmpty) {
+          _presentationTitles[presentationId] = presentation.title.trim();
+        }
+
+        final targetIndex = (initialSlideIndex ?? 0)
+            .clamp(0, slides.isEmpty ? 0 : slides.length - 1)
+            .toInt();
+
         setState(() {
-          _slides = presentation.slides
-              .map((slide) => {
-                    'index': slide.index,
-                    'cover': slide.cover,
-                    'coverAlt': slide.coverAlt,
-                    'thumbnail': slide.thumbnail,
-                    'shapes': slide.shapes,
-                    'note': slide.note,
-                    'problem': slide.problem,
-                  })
-              .toList();
-          _totalCount = presentation.slides.length;
+          _slides = slides;
+          _totalCount = slides.length;
           _currentPresentationId = presentationId;
           _currentPresentationTitle = presentation.title;
-          if (_slides.isNotEmpty && _currentSlideIndex >= 0 && _currentSlideIndex < _slides.length) {
-            _currentProblem = presentation.slides[_currentSlideIndex].problem;
-          }
+          _currentSlideIndex = targetIndex;
+          _currentProblem =
+              slides.isNotEmpty ? slides[targetIndex]['problem'] : null;
+          _isLoading = false;
+        });
+
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_pageController.hasClients) return;
+          _pageController.jumpToPage(targetIndex);
+        });
+      } else if (mounted) {
+        setState(() {
           _isLoading = false;
         });
       }
     } catch (e) {
       logger.e('加载 PPT 失败：$e');
-      setState(() {
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
     }
   }
 
