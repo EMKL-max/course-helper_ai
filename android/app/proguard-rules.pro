@@ -52,3 +52,10 @@
 
 # 特定类忽略
 -dontwarn com.google.gson.**
+
+# Google ML Kit 文本识别（本地中文 OCR）
+-keep class com.google.mlkit.vision.text.chinese.** { *; }
+-dontwarn com.google.mlkit.vision.text.chinese.**
+-dontwarn com.google.mlkit.vision.text.devanagari.**
+-dontwarn com.google.mlkit.vision.text.japanese.**
+-dontwarn com.google.mlkit.vision.text.korean.**

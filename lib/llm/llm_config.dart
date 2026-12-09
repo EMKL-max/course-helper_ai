@@ -39,6 +39,7 @@ class LlmConfig {
   final String systemPrompt;
   final double temperature;
   final int timeoutSeconds;
+  final bool enableVision;
 
   const LlmConfig({
     this.baseUrl = defaultBaseUrl,
@@ -47,6 +48,7 @@ class LlmConfig {
     this.systemPrompt = '',
     this.temperature = defaultTemperature,
     this.timeoutSeconds = defaultTimeoutSeconds,
+    this.enableVision = false,
   });
 
   bool get isConfigured =>
@@ -71,6 +73,7 @@ class LlmConfig {
     String? systemPrompt,
     double? temperature,
     int? timeoutSeconds,
+    bool? enableVision,
   }) {
     return LlmConfig(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -79,6 +82,7 @@ class LlmConfig {
       systemPrompt: systemPrompt ?? this.systemPrompt,
       temperature: temperature ?? this.temperature,
       timeoutSeconds: timeoutSeconds ?? this.timeoutSeconds,
+      enableVision: enableVision ?? this.enableVision,
     );
   }
 
@@ -90,6 +94,7 @@ class LlmConfig {
       'systemPrompt': systemPrompt,
       'temperature': temperature,
       'timeoutSeconds': timeoutSeconds,
+      'enableVision': enableVision,
     };
   }
 
@@ -114,6 +119,7 @@ class LlmConfig {
       systemPrompt: (json['systemPrompt'] as String?) ?? '',
       temperature: temp,
       timeoutSeconds: timeout,
+      enableVision: json['enableVision'] == true,
     );
   }
 }

@@ -130,7 +130,7 @@ class Shape {
 
   factory Shape.fromJson(Map<String, dynamic> json) {
     return Shape(
-      text: json['Text'],
+      text: (json['Text'] ?? json['text'])?.toString(),
       fill: Fill.fromJson(json['Fill'] ?? {}),
       line: Line.fromJson(json['Line'] ?? {}),
       width: (json['Width'] ?? 0).toDouble(),

@@ -19,6 +19,7 @@ class _LlmSettingsPageState extends State<LlmSettingsPage> {
 
   double _temperature = LlmConfig.defaultTemperature;
   int _timeoutSeconds = LlmConfig.defaultTimeoutSeconds;
+  bool _enableVision = false;
   bool _obscureApiKey = true;
   bool _isTesting = false;
   bool _isSaving = false;
@@ -35,6 +36,7 @@ class _LlmSettingsPageState extends State<LlmSettingsPage> {
     _systemPromptController = TextEditingController(text: config.systemPrompt);
     _temperature = config.temperature;
     _timeoutSeconds = config.timeoutSeconds;
+    _enableVision = config.enableVision;
   }
 
   @override
@@ -54,6 +56,7 @@ class _LlmSettingsPageState extends State<LlmSettingsPage> {
       systemPrompt: _systemPromptController.text.trim(),
       temperature: _temperature,
       timeoutSeconds: _timeoutSeconds,
+      enableVision: _enableVision,
     );
   }
 
@@ -318,6 +321,22 @@ class _LlmSettingsPageState extends State<LlmSettingsPage> {
               },
             ),
             const SizedBox(height: 16),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('向视觉模型发送 PPT 原图（多模态）'),
+              subtitle: const Text(
+                'DeepSeek 官方模型不支持图片，请保持关闭（已内置本地离线 OCR 自动识别 PPT 题目文字）。'
+                '若切换为 Qwen-VL / GPT-4o / Gemini 等视觉模型可开启。',
+                style: TextStyle(fontSize: 12),
+              ),
+              value: _enableVision,
+              onChanged: (value) {
+                setState(() {
+                  _enableVision = value;
+                });
+              },
+            ),
+            const SizedBox(height: 12),
             TextFormField(
               controller: _systemPromptController,
               maxLines: 3,

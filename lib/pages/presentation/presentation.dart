@@ -10,12 +10,14 @@ import 'package:disable_battery_optimization/disable_battery_optimization.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show WebSocket, File;
+import 'dart:typed_data';
 
 import '../../api/course.dart';
 import '../../api/image.dart';
 import '../../api/api_service.dart';
 import '../../llm/llm_client.dart';
 import '../../llm/llm_config.dart';
+import '../../llm/slide_ocr.dart';
 import '../../models/presentation.dart';
 import '../../session/account.dart';
 import '../../platform.dart';
@@ -69,7 +71,10 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   final Map<String, List<TextEditingController>> _blankControllers = {};
   final Map<String, ProblemAnalysisResult> _problemAnalysisCache = {};
   final Map<String, String> _problemAnalysisErrors = {};
+  final Map<String, String> _problemOcrTextCache = {};
+  final Map<String, String> _problemSupplementText = {};
   String? _analyzingProblemId;
+  String? _analyzingStatusText;
   CancelToken? _problemAnalysisCancelToken;
   bool _isProblemExpanded = true;
   bool _isProblemDialogOpen = false;

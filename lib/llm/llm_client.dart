@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
@@ -85,7 +86,7 @@ class LlmClient {
   }
 
   Future<LlmResponse> chat({
-    required List<Map<String, String>> messages,
+    required List<Map<String, dynamic>> messages,
     LlmConfig? configOverride,
     CancelToken? cancelToken,
   }) async {
@@ -187,14 +188,37 @@ class LlmClient {
     return response.content.isNotEmpty ? response.content : 'OK';
   }
 
+  Map<String, dynamic> _buildUserMessage(
+    String text, {
+    Uint8List? imageBytes,
+    required bool enableVision,
+  }) {
+    if (enableVision && imageBytes != null && imageBytes.isNotEmpty) {
+      final base64Image = base64Encode(imageBytes);
+      return {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': text},
+          {
+            'type': 'image_url',
+            'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
+          },
+        ],
+      };
+    }
+    return {'role': 'user', 'content': text};
+  }
+
   Future<LlmResponse> explainSlide({
     required String presentationTitle,
     required int slideIndex,
     required int totalSlides,
     required String slideText,
+    String? slideOcrText,
     String? slideNote,
     String? surroundingContext,
     String? customQuestion,
+    Uint8List? slideImageBytes,
     CancelToken? cancelToken,
   }) async {
     final config = LlmConfigStorage.load();
@@ -210,7 +234,17 @@ class LlmClient {
       buffer
         ..writeln('\n【当前页 PPT 文本】')
         ..writeln(slideText.trim());
-    } else {
+    }
+
+    if (slideOcrText != null && slideOcrText.trim().isNotEmpty) {
+      buffer
+        ..writeln('\n【当前页 PPT 图片 OCR 识别文本】')
+        ..writeln(slideOcrText.trim());
+    }
+
+    if (slideText.trim().isEmpty &&
+        (slideOcrText == null || slideOcrText.trim().isEmpty) &&
+        !(config.enableVision && slideImageBytes != null && slideImageBytes.isNotEmpty)) {
       buffer.writeln('\n【当前页 PPT 文本】\n（未提取到文字，可能是纯图片或公式页）');
     }
 
@@ -243,7 +277,11 @@ class LlmClient {
     return chat(
       messages: [
         {'role': 'system', 'content': systemPrompt},
-        {'role': 'user', 'content': buffer.toString()},
+        _buildUserMessage(
+          buffer.toString(),
+          imageBytes: slideImageBytes,
+          enableVision: config.enableVision,
+        ),
       ],
       cancelToken: cancelToken,
     );
@@ -253,7 +291,10 @@ class LlmClient {
     required Problem problem,
     required String presentationTitle,
     String? slideText,
+    String? slideOcrText,
+    String? userSupplement,
     String? surroundingContext,
+    Uint8List? slideImageBytes,
     CancelToken? cancelToken,
   }) async {
     final config = LlmConfigStorage.load();
@@ -261,6 +302,7 @@ class LlmClient {
 
     final baseSystemPrompt =
         '你是一位专业的大学课程助教，负责帮助学生理解雨课堂课堂题目并给出解题解析与参考答案建议。\n'
+        '注意：雨课堂的题干经常直接写在 PPT 页面图片上，若【接口题干】为空或只有简短标题，请务必综合【PPT 文本】、【PPT 图片 OCR 识别文本】（以及附图，如有）来完整还原题干与选项后再作答。\n'
         '请严格按以下 JSON 格式回复（不要输出多余的 Markdown 包裹之外的说明，确保 JSON 可解析）：\n'
         '{\n'
         '  "analysis": "清晰的解题思路与各选项/要点分析（中文）",\n'
@@ -284,14 +326,23 @@ class LlmClient {
     }
 
     userBuffer
-      ..writeln('\n【题干】')
-      ..writeln(problem.body.trim().isNotEmpty ? problem.body.trim() : '（题干为空，请结合下方 PPT 文本）');
+      ..writeln('\n【接口题干】')
+      ..writeln(
+        problem.body.trim().isNotEmpty
+            ? problem.body.trim()
+            : '（接口未返回题干文字，请从下方 PPT 文本 / OCR 识别文本中读取完整题干）',
+      );
 
     final options = problem.options;
     if (options != null && options.isNotEmpty) {
       userBuffer.writeln('\n【选项】');
       for (final option in options) {
-        userBuffer.writeln('${option.key}. ${option.value}');
+        final valueText = option.value.trim();
+        userBuffer.writeln(
+          valueText.isNotEmpty
+              ? '${option.key}. $valueText'
+              : '${option.key}. （选项内容见下方 PPT 文本/图片）',
+        );
       }
     }
 
@@ -306,6 +357,18 @@ class LlmClient {
         ..writeln(slideText.trim());
     }
 
+    if (slideOcrText != null && slideOcrText.trim().isNotEmpty) {
+      userBuffer
+        ..writeln('\n【当前页 PPT 图片 OCR 识别文本】')
+        ..writeln(slideOcrText.trim());
+    }
+
+    if (userSupplement != null && userSupplement.trim().isNotEmpty) {
+      userBuffer
+        ..writeln('\n【学生补充的题干/说明】')
+        ..writeln(userSupplement.trim());
+    }
+
     if (surroundingContext != null && surroundingContext.trim().isNotEmpty) {
       userBuffer
         ..writeln('\n【相邻页上下文】')
@@ -315,7 +378,11 @@ class LlmClient {
     final response = await chat(
       messages: [
         {'role': 'system', 'content': systemPrompt},
-        {'role': 'user', 'content': userBuffer.toString()},
+        _buildUserMessage(
+          userBuffer.toString(),
+          imageBytes: slideImageBytes,
+          enableVision: config.enableVision,
+        ),
       ],
       cancelToken: cancelToken,
     );

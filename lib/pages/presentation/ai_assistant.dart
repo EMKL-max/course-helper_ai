@@ -40,6 +40,24 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
     return false;
   }
 
+  int _resolveSlideIndexForProblem(Problem problem) {
+    for (int i = 0; i < _slides.length; i++) {
+      final slideProblem = _slides[i]['problem'] as Problem?;
+      if (slideProblem != null && slideProblem.problemId == problem.problemId) {
+        return i;
+      }
+    }
+    return _currentSlideIndex;
+  }
+
+  String _getSlideImageUrl(int slideIndex) {
+    if (slideIndex < 0 || slideIndex >= _slides.length) return '';
+    final slide = _slides[slideIndex];
+    final coverAlt = (slide['coverAlt'] as String?)?.trim() ?? '';
+    if (coverAlt.isNotEmpty) return coverAlt;
+    return (slide['cover'] as String?)?.trim() ?? '';
+  }
+
   String _extractSlideText(int slideIndex) {
     if (slideIndex < 0 || slideIndex >= _slides.length) return '';
     final slide = _slides[slideIndex];
@@ -77,8 +95,11 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
     void addNeighbor(int idx, String label) {
       if (idx < 0 || idx >= _slides.length) return;
       final text = _extractSlideText(idx);
-      if (text.isEmpty) return;
-      final clipped = text.length > 500 ? '${text.substring(0, 500)}...' : text;
+      final url = _getSlideImageUrl(idx);
+      final cachedOcr = url.isNotEmpty ? (SlideOcrService.instance.getCachedText(url) ?? '') : '';
+      final combined = text.isNotEmpty ? text : cachedOcr;
+      if (combined.isEmpty) return;
+      final clipped = combined.length > 500 ? '${combined.substring(0, 500)}...' : combined;
       parts.add('$label（第 ${idx + 1} 页）：\n$clipped');
     }
 
@@ -95,25 +116,67 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
     final configured = await _ensureLlmConfigured();
     if (!configured || !mounted) return;
 
+    final config = LlmConfigStorage.load();
     final problemId = problem.problemId;
+    final targetSlideIndex = _resolveSlideIndexForProblem(problem);
+    final slideText = _extractSlideText(targetSlideIndex);
+    final imageUrl = _getSlideImageUrl(targetSlideIndex);
+
     _problemAnalysisCancelToken?.cancel('new_request');
     final cancelToken = CancelToken();
     _problemAnalysisCancelToken = cancelToken;
 
     setState(() {
       _analyzingProblemId = problemId;
+      _analyzingStatusText = '正在提取 PPT 题目内容...';
       _problemAnalysisErrors.remove(problemId);
     });
 
     try {
-      final slideText = _extractSlideText(_currentSlideIndex);
-      final surroundingContext = _buildSurroundingContext(_currentSlideIndex);
+      String ocrText = _problemOcrTextCache[problemId] ?? '';
+      Uint8List? slideImageBytes;
+
+      if (imageUrl.isNotEmpty) {
+        if (config.enableVision) {
+          if (mounted) {
+            setState(() {
+              _analyzingStatusText = '正在加载 PPT 原图...';
+            });
+          }
+          slideImageBytes = await SlideOcrService.instance.fetchImageBytes(imageUrl);
+        }
+
+        // 未开启视觉模式（如 DeepSeek），或加载原图失败时，自动对题目页 PPT 图片执行本地离线 OCR
+        final needOcr = !config.enableVision || slideImageBytes == null;
+        if (needOcr && ocrText.isEmpty) {
+          if (mounted && !cancelToken.isCancelled) {
+            setState(() {
+              _analyzingStatusText = '正在离线识别 PPT 图片中的题干文字...';
+            });
+          }
+          ocrText = await SlideOcrService.instance.recognizeFromUrl(imageUrl);
+          if (ocrText.isNotEmpty) {
+            _problemOcrTextCache[problemId] = ocrText;
+          }
+        }
+      }
+
+      if (!mounted || cancelToken.isCancelled) return;
+      setState(() {
+        _analyzingStatusText = '正在调用 ${config.model} 解析题目...';
+      });
+
+      final surroundingContext = _buildSurroundingContext(targetSlideIndex);
+      final userSupplement = _problemSupplementText[problemId];
 
       final result = await LlmClient.instance.analyzeProblem(
         problem: problem,
         presentationTitle: _pptTitle,
         slideText: slideText,
+        slideOcrText: ocrText,
+        userSupplement: userSupplement,
         surroundingContext: surroundingContext,
+        slideImageBytes: slideImageBytes,
         cancelToken: cancelToken,
       );
 
@@ -122,6 +185,7 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
         _problemAnalysisCache[problemId] = result;
         if (_analyzingProblemId == problemId) {
           _analyzingProblemId = null;
+          _analyzingStatusText = null;
         }
       });
     } catch (e) {
@@ -130,8 +194,75 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
         _problemAnalysisErrors[problemId] = e.toString();
         if (_analyzingProblemId == problemId) {
           _analyzingProblemId = null;
+          _analyzingStatusText = null;
         }
       });
+    }
+  }
+
+  Future<void> _showSupplementProblemDialog() async {
+    final problem = _currentProblem;
+    if (problem == null) return;
+
+    final problemId = problem.problemId;
+    final initialText = _problemSupplementText[problemId] ??
+        _problemOcrTextCache[problemId] ??
+        '';
+    final controller = TextEditingController(text: initialText);
+
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) {
+          return AlertDialog(
+            title: const Text('补充或修正题干'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '如果 PPT 中有复杂公式、图表或 OCR 漏字，可在此修改或补充题干后重新解析：',
+                    style: TextStyle(fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: controller,
+                    maxLines: 6,
+                    minLines: 3,
+                    decoration: const InputDecoration(
+                      hintText: '输入或修正题目题干与关键信息...',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('保存并重新解析'),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (confirmed == true && mounted) {
+        final text = controller.text.trim();
+        if (text.isEmpty) {
+          _problemSupplementText.remove(problemId);
+        } else {
+          _problemSupplementText[problemId] = text;
+        }
+        await _analyzeCurrentProblem();
+      }
+    } finally {
+      controller.dispose();
     }
   }
 
@@ -198,6 +329,7 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
     final isLoading = _analyzingProblemId == problemId;
     final result = _problemAnalysisCache[problemId];
     final error = _problemAnalysisErrors[problemId];
+    final ocrText = _problemOcrTextCache[problemId];
 
     if (!isLoading && result == null && error == null) {
       return const SizedBox.shrink();
@@ -229,13 +361,20 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
                 ),
               ),
               const Spacer(),
-              if (!isLoading)
+              if (!isLoading) ...[
+                IconButton(
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  tooltip: '补充/修正题干重解析',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _showSupplementProblemDialog,
+                ),
                 IconButton(
                   icon: const Icon(Icons.refresh, size: 18),
                   tooltip: '重新解析',
                   visualDensity: VisualDensity.compact,
                   onPressed: _analyzeCurrentProblem,
                 ),
+              ],
             ],
           ),
           if (isLoading) ...[
@@ -248,11 +387,14 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
                 const SizedBox(width: 10),
-                Text(
-                  '正在调用 ${LlmConfigStorage.load().model} 解析题目...',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: colorScheme.onSurfaceVariant,
+                Expanded(
+                  child: Text(
+                    _analyzingStatusText ??
+                        '正在调用 ${LlmConfigStorage.load().model} 解析题目...',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -301,9 +443,37 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
                 ),
               ),
             ],
+            if (ocrText != null && ocrText.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 8),
+                dense: true,
+                title: Text(
+                  '查看识别到的 PPT 文字',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: SelectableText(
+                      ocrText,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.45,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             if (result.reasoningContent != null &&
                 result.reasoningContent!.isNotEmpty) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 childrenPadding: const EdgeInsets.only(bottom: 8),
@@ -358,6 +528,7 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
     final slideIndex = _currentSlideIndex;
     final slideText = _extractSlideText(slideIndex);
     final slideNote = _extractSlideNote(slideIndex);
+    final slideImageUrl = _getSlideImageUrl(slideIndex);
     final surroundingContext = _buildSurroundingContext(slideIndex);
     final problem = _slides[slideIndex]['problem'] as Problem?;
 
@@ -383,6 +554,7 @@ mixin _AiAssistantMixin on _PresentationPageStateBase {
           totalSlides: _totalCount,
           slideText: effectiveSlideText,
           slideNote: slideNote,
+          slideImageUrl: slideImageUrl,
           surroundingContext: surroundingContext,
           onOpenSettings: _openLlmSettings,
         );
@@ -397,6 +569,7 @@ class _SlideAiBottomSheet extends StatefulWidget {
   final int totalSlides;
   final String slideText;
   final String slideNote;
+  final String slideImageUrl;
   final String surroundingContext;
   final Future<bool> Function() onOpenSettings;
 
@@ -406,6 +579,7 @@ class _SlideAiBottomSheet extends StatefulWidget {
     required this.totalSlides,
     required this.slideText,
     required this.slideNote,
+    required this.slideImageUrl,
     required this.surroundingContext,
     required this.onOpenSettings,
   });
@@ -418,13 +592,17 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
   final TextEditingController _questionController = TextEditingController();
   CancelToken? _cancelToken;
   bool _isLoading = false;
+  String _loadingMessage = '正在生成讲解...';
+  String _ocrText = '';
   LlmResponse? _response;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    if (widget.slideText.isNotEmpty || widget.slideNote.isNotEmpty) {
+    if (widget.slideText.isNotEmpty ||
+        widget.slideNote.isNotEmpty ||
+        widget.slideImageUrl.isNotEmpty) {
       _requestExplanation();
     }
   }
@@ -441,20 +619,57 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
     final token = CancelToken();
     _cancelToken = token;
 
+    final config = LlmConfigStorage.load();
+
     setState(() {
       _isLoading = true;
+      _loadingMessage = '正在读取 PPT 内容...';
       _error = null;
     });
 
     try {
+      Uint8List? imageBytes;
+      if (widget.slideImageUrl.isNotEmpty) {
+        if (config.enableVision) {
+          if (mounted) {
+            setState(() {
+              _loadingMessage = '正在加载 PPT 原图...';
+            });
+          }
+          imageBytes = await SlideOcrService.instance.fetchImageBytes(
+            widget.slideImageUrl,
+          );
+        }
+
+        if ((!config.enableVision || imageBytes == null) &&
+            widget.slideText.trim().length < 30 &&
+            _ocrText.isEmpty) {
+          if (mounted && !token.isCancelled) {
+            setState(() {
+              _loadingMessage = '正在离线识别 PPT 图片文字...';
+            });
+          }
+          _ocrText = await SlideOcrService.instance.recognizeFromUrl(
+            widget.slideImageUrl,
+          );
+        }
+      }
+
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _loadingMessage = '正在调用 ${config.model} 生成讲解...';
+      });
+
       final response = await LlmClient.instance.explainSlide(
         presentationTitle: widget.presentationTitle,
         slideIndex: widget.slideNumber,
         totalSlides: widget.totalSlides,
         slideText: widget.slideText,
+        slideOcrText: _ocrText,
         slideNote: widget.slideNote,
         surroundingContext: widget.surroundingContext,
         customQuestion: customQuestion,
+        slideImageBytes: imageBytes,
         cancelToken: token,
       );
 
@@ -483,8 +698,9 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final modelName = LlmConfigStorage.load().model;
-    final hasExtractedText =
-        widget.slideText.isNotEmpty || widget.slideNote.isNotEmpty;
+    final hasAnyText = widget.slideText.isNotEmpty ||
+        widget.slideNote.isNotEmpty ||
+        _ocrText.isNotEmpty;
 
     return Padding(
       padding: EdgeInsets.only(
@@ -586,7 +802,7 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                         ),
                       ],
                     ),
-                    if (!hasExtractedText) ...[
+                    if (!_isLoading && !hasAnyText && !LlmConfigStorage.load().enableVision) ...[
                       const SizedBox(height: 12),
                       Container(
                         padding: const EdgeInsets.all(12),
@@ -595,7 +811,7 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          '当前页未提取到 PPT 文本（可能是纯图片或扫描件），你可以在下方输入页面中的关键词或直接向 AI 提问。',
+                          '当前页未识别到文字（可能是纯示意图），你可以在下方输入关键词或直接向 AI 提问。',
                           style: TextStyle(
                             fontSize: 13,
                             color: colorScheme.onSecondaryContainer,
@@ -605,14 +821,14 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                     ],
                     const SizedBox(height: 16),
                     if (_isLoading)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 32),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 32),
                         child: Center(
                           child: Column(
                             children: [
-                              CircularProgressIndicator(),
-                              SizedBox(height: 12),
-                              Text('正在生成讲解...'),
+                              const CircularProgressIndicator(),
+                              const SizedBox(height: 12),
+                              Text(_loadingMessage),
                             ],
                           ),
                         ),
@@ -643,6 +859,32 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                         ),
                       )
                     else if (_response != null) ...[
+                      if (_ocrText.isNotEmpty) ...[
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(
+                            '查看识别到的 PPT 文字',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: SelectableText(
+                                _ocrText,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.5,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(),
+                      ],
                       if (_response!.reasoningContent != null &&
                           _response!.reasoningContent!.isNotEmpty) ...[
                         ExpansionTile(

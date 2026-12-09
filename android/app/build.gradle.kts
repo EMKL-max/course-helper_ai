@@ -102,4 +102,6 @@ dependencies {
     implementation("com.baidu.lbsyun:BaiduMapSDK_Map:8.2.0")
     // flutter_bmflocation 插件已包含 BaiduMapSDK_Location_All
     implementation("com.baidu.lbsyun:BaiduMapSDK_Util:7.6.7")
+    // 本地离线中英文 OCR 模型（用于识别雨课堂 PPT 图片上的题干文字）
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }
