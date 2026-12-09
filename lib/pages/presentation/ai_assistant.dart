@@ -588,13 +588,27 @@ class _SlideAiBottomSheet extends StatefulWidget {
   State<_SlideAiBottomSheet> createState() => _SlideAiBottomSheetState();
 }
 
+class _SlideChatMessage {
+  final bool isUser;
+  final String content;
+  final String? reasoningContent;
+
+  const _SlideChatMessage({
+    required this.isUser,
+    required this.content,
+    this.reasoningContent,
+  });
+}
+
 class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
   final TextEditingController _questionController = TextEditingController();
+  final List<_SlideChatMessage> _messages = [];
   CancelToken? _cancelToken;
   bool _isLoading = false;
   String _loadingMessage = '正在生成讲解...';
   String _ocrText = '';
-  LlmResponse? _response;
+  Uint8List? _cachedImageBytes;
+  bool _contextPrepared = false;
   String? _error;
 
   @override
@@ -603,7 +617,13 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
     if (widget.slideText.isNotEmpty ||
         widget.slideNote.isNotEmpty ||
         widget.slideImageUrl.isNotEmpty) {
-      _requestExplanation();
+      _sendPrompt(
+        displayText: '请讲解本页重点',
+        promptText: '请对当前页 PPT 进行讲解：\n'
+            '1. 用 2-4 条要点概括本页核心概念；\n'
+            '2. 解释关键术语或容易混淆的地方；\n'
+            '3. 如有公式、定义或结论，说明其应用场景或记忆要点。',
+      );
     }
   }
 
@@ -614,7 +634,73 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
     super.dispose();
   }
 
-  Future<void> _requestExplanation({String? customQuestion}) async {
+  Future<void> _ensureContextPrepared(CancelToken token) async {
+    if (_contextPrepared) return;
+
+    final config = LlmConfigStorage.load();
+    if (widget.slideImageUrl.isNotEmpty) {
+      if (config.enableVision) {
+        if (mounted && !token.isCancelled) {
+          setState(() {
+            _loadingMessage = '正在加载 PPT 原图...';
+          });
+        }
+        _cachedImageBytes = await SlideOcrService.instance.fetchImageBytes(
+          widget.slideImageUrl,
+        );
+      }
+
+      if ((!config.enableVision || _cachedImageBytes == null) &&
+          widget.slideText.trim().length < 30 &&
+          _ocrText.isEmpty) {
+        if (mounted && !token.isCancelled) {
+          setState(() {
+            _loadingMessage = '正在离线识别 PPT 图片文字...';
+          });
+        }
+        _ocrText = await SlideOcrService.instance.recognizeFromUrl(
+          widget.slideImageUrl,
+        );
+      }
+    }
+    _contextPrepared = true;
+  }
+
+  String _buildSlideContextHeader() {
+    final buffer = StringBuffer()
+      ..writeln('以下是学生正在学习的雨课堂 PPT 当前页信息，请在接下来的多轮对话中始终结合该页内容解答：')
+      ..writeln('课件名称：${widget.presentationTitle}')
+      ..writeln('当前页码：第 ${widget.slideNumber} / ${widget.totalSlides} 页');
+
+    if (widget.slideText.trim().isNotEmpty) {
+      buffer
+        ..writeln('\n【当前页 PPT 文本】')
+        ..writeln(widget.slideText.trim());
+    }
+    if (_ocrText.trim().isNotEmpty) {
+      buffer
+        ..writeln('\n【当前页 PPT 图片 OCR 识别文本】')
+        ..writeln(_ocrText.trim());
+    }
+    if (widget.slideNote.trim().isNotEmpty) {
+      buffer
+        ..writeln('\n【讲师备注】')
+        ..writeln(widget.slideNote.trim());
+    }
+    if (widget.surroundingContext.trim().isNotEmpty) {
+      buffer
+        ..writeln('\n【相邻页上下文】')
+        ..writeln(widget.surroundingContext.trim());
+    }
+    return buffer.toString();
+  }
+
+  Future<void> _sendPrompt({
+    required String displayText,
+    required String promptText,
+  }) async {
+    if (_isLoading) return;
+
     _cancelToken?.cancel('new_request');
     final token = CancelToken();
     _cancelToken = token;
@@ -622,60 +708,76 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
     final config = LlmConfigStorage.load();
 
     setState(() {
+      _messages.add(_SlideChatMessage(isUser: true, content: displayText));
       _isLoading = true;
       _loadingMessage = '正在读取 PPT 内容...';
       _error = null;
     });
 
     try {
-      Uint8List? imageBytes;
-      if (widget.slideImageUrl.isNotEmpty) {
-        if (config.enableVision) {
-          if (mounted) {
-            setState(() {
-              _loadingMessage = '正在加载 PPT 原图...';
-            });
-          }
-          imageBytes = await SlideOcrService.instance.fetchImageBytes(
-            widget.slideImageUrl,
-          );
-        }
+      await _ensureContextPrepared(token);
+      if (!mounted || token.isCancelled) return;
 
-        if ((!config.enableVision || imageBytes == null) &&
-            widget.slideText.trim().length < 30 &&
-            _ocrText.isEmpty) {
-          if (mounted && !token.isCancelled) {
-            setState(() {
-              _loadingMessage = '正在离线识别 PPT 图片文字...';
+      setState(() {
+        _loadingMessage = '正在调用 ${config.model} 生成回复...';
+      });
+
+      final systemPrompt = config.systemPrompt.trim().isNotEmpty
+          ? config.systemPrompt.trim()
+          : '你是一位耐心、专业的大学课程助教。请结合雨课堂 PPT 的内容，用清晰简洁的中文回答学生的问题，并记住本页之前的对话上下文。';
+
+      final apiMessages = <Map<String, dynamic>>[
+        {'role': 'system', 'content': systemPrompt},
+      ];
+
+      // 将 PPT 上下文（以及可选视觉原图）附在首条用户消息前，保留多轮对话连贯性
+      final contextHeader = _buildSlideContextHeader();
+      for (int i = 0; i < _messages.length; i++) {
+        final msg = _messages[i];
+        final isLast = i == _messages.length - 1;
+        final textBody = (isLast && msg.isUser) ? promptText : msg.content;
+
+        if (i == 0 && msg.isUser) {
+          final firstUserText = '$contextHeader\n\n【学生提问】\n$textBody';
+          if (config.enableVision &&
+              _cachedImageBytes != null &&
+              _cachedImageBytes!.isNotEmpty) {
+            final b64 = base64Encode(_cachedImageBytes!);
+            apiMessages.add({
+              'role': 'user',
+              'content': [
+                {'type': 'text', 'text': firstUserText},
+                {
+                  'type': 'image_url',
+                  'image_url': {'url': 'data:image/jpeg;base64,$b64'},
+                },
+              ],
             });
+          } else {
+            apiMessages.add({'role': 'user', 'content': firstUserText});
           }
-          _ocrText = await SlideOcrService.instance.recognizeFromUrl(
-            widget.slideImageUrl,
-          );
+        } else {
+          apiMessages.add({
+            'role': msg.isUser ? 'user' : 'assistant',
+            'content': textBody,
+          });
         }
       }
 
-      if (!mounted || token.isCancelled) return;
-      setState(() {
-        _loadingMessage = '正在调用 ${config.model} 生成讲解...';
-      });
-
-      final response = await LlmClient.instance.explainSlide(
-        presentationTitle: widget.presentationTitle,
-        slideIndex: widget.slideNumber,
-        totalSlides: widget.totalSlides,
-        slideText: widget.slideText,
-        slideOcrText: _ocrText,
-        slideNote: widget.slideNote,
-        surroundingContext: widget.surroundingContext,
-        customQuestion: customQuestion,
-        slideImageBytes: imageBytes,
+      final response = await LlmClient.instance.chat(
+        messages: apiMessages,
         cancelToken: token,
       );
 
       if (!mounted || token.isCancelled) return;
       setState(() {
-        _response = response;
+        _messages.add(
+          _SlideChatMessage(
+            isUser: false,
+            content: response.content,
+            reasoningContent: response.reasoningContent,
+          ),
+        );
         _isLoading = false;
       });
     } catch (e) {
@@ -691,7 +793,87 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
     final text = _questionController.text.trim();
     if (text.isEmpty || _isLoading) return;
     _questionController.clear();
-    _requestExplanation(customQuestion: text);
+    _sendPrompt(displayText: text, promptText: text);
+  }
+
+  void _clearConversation() {
+    _cancelToken?.cancel('cleared');
+    setState(() {
+      _messages.clear();
+      _error = null;
+      _isLoading = false;
+    });
+  }
+
+  Widget _buildChatBubble(_SlideChatMessage msg, ColorScheme colorScheme) {
+    if (msg.isUser) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 10, left: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: colorScheme.primaryContainer,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            msg.content,
+            style: TextStyle(
+              fontSize: 13.5,
+              color: colorScheme.onPrimaryContainer,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12, right: 16),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (msg.reasoningContent != null &&
+              msg.reasoningContent!.isNotEmpty) ...[
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              dense: true,
+              title: Text(
+                '查看思考过程',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: SelectableText(
+                    msg.reasoningContent!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.45,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const Divider(height: 12),
+          ],
+          SelectableText(
+            msg.content,
+            style: const TextStyle(fontSize: 14, height: 1.55),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -707,7 +889,7 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
         bottom: MediaQuery.of(context).viewInsets.bottom,
       ),
       child: DraggableScrollableSheet(
-        initialChildSize: 0.72,
+        initialChildSize: 0.75,
         minChildSize: 0.45,
         maxChildSize: 0.94,
         expand: false,
@@ -741,7 +923,7 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                             ),
                           ),
                           Text(
-                            '当前模型：$modelName',
+                            '当前模型：$modelName（支持多轮追问）',
                             style: TextStyle(
                               fontSize: 12,
                               color: colorScheme.onSurfaceVariant,
@@ -750,6 +932,12 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                         ],
                       ),
                     ),
+                    if (_messages.isNotEmpty)
+                      IconButton(
+                        icon: const Icon(Icons.delete_sweep_outlined),
+                        tooltip: '清空对话',
+                        onPressed: _clearConversation,
+                      ),
                     IconButton(
                       icon: const Icon(Icons.tune),
                       tooltip: '大模型设置',
@@ -780,15 +968,19 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                           label: const Text('总结本页重点'),
                           onPressed: _isLoading
                               ? null
-                              : () => _requestExplanation(),
+                              : () => _sendPrompt(
+                                    displayText: '总结本页重点',
+                                    promptText: '请用 2-4 条要点精炼概括这一页 PPT 的核心知识。',
+                                  ),
                         ),
                         ActionChip(
                           avatar: const Icon(Icons.lightbulb_outline, size: 16),
                           label: const Text('通俗举例解释'),
                           onPressed: _isLoading
                               ? null
-                              : () => _requestExplanation(
-                                    customQuestion: '请用通俗易懂的语言和生活/工程中的例子解释这一页的核心概念。',
+                              : () => _sendPrompt(
+                                    displayText: '通俗举例解释',
+                                    promptText: '请用通俗易懂的语言和生活/工程中的例子解释这一页的核心概念。',
                                   ),
                         ),
                         ActionChip(
@@ -796,13 +988,44 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                           label: const Text('可能的考点'),
                           onPressed: _isLoading
                               ? null
-                              : () => _requestExplanation(
-                                    customQuestion: '这一页内容在随堂测验或考试中可能怎么考察？请列出关键考点与易错点。',
+                              : () => _sendPrompt(
+                                    displayText: '可能的考点',
+                                    promptText: '这一页内容在随堂测验或考试中可能怎么考察？请列出关键考点与易错点。',
                                   ),
                         ),
                       ],
                     ),
-                    if (!_isLoading && !hasAnyText && !LlmConfigStorage.load().enableVision) ...[
+                    if (_ocrText.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          '查看识别到的 PPT 文字',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        children: [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: SelectableText(
+                              _ocrText,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.45,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (!_isLoading &&
+                        _contextPrepared &&
+                        !hasAnyText &&
+                        !LlmConfigStorage.load().enableVision) ...[
                       const SizedBox(height: 12),
                       Container(
                         padding: const EdgeInsets.all(12),
@@ -819,104 +1042,38 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
+                    for (final msg in _messages) _buildChatBubble(msg, colorScheme),
                     if (_isLoading)
                       Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 32),
-                        child: Center(
-                          child: Column(
-                            children: [
-                              const CircularProgressIndicator(),
-                              const SizedBox(height: 12),
-                              Text(_loadingMessage),
-                            ],
-                          ),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: Row(
+                          children: [
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(child: Text(_loadingMessage)),
+                          ],
                         ),
-                      )
-                    else if (_error != null)
+                      ),
+                    if (_error != null)
                       Container(
+                        margin: const EdgeInsets.only(top: 8),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: colorScheme.errorContainer,
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _error!,
-                              style: TextStyle(
-                                color: colorScheme.onErrorContainer,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            TextButton.icon(
-                              onPressed: () => _requestExplanation(),
-                              icon: const Icon(Icons.refresh, size: 18),
-                              label: const Text('重试'),
-                            ),
-                          ],
-                        ),
-                      )
-                    else if (_response != null) ...[
-                      if (_ocrText.isNotEmpty) ...[
-                        ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          title: Text(
-                            '查看识别到的 PPT 文字',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: colorScheme.onSurfaceVariant,
-                            ),
+                        child: Text(
+                          _error!,
+                          style: TextStyle(
+                            color: colorScheme.onErrorContainer,
                           ),
-                          children: [
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: SelectableText(
-                                _ocrText,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  height: 1.5,
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
                         ),
-                        const Divider(),
-                      ],
-                      if (_response!.reasoningContent != null &&
-                          _response!.reasoningContent!.isNotEmpty) ...[
-                        ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          title: Text(
-                            '查看思考过程',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          children: [
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: SelectableText(
-                                _response!.reasoningContent!,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  height: 1.5,
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const Divider(),
-                      ],
-                      SelectableText(
-                        _response!.content,
-                        style: const TextStyle(fontSize: 14.5, height: 1.6),
                       ),
-                    ],
                   ],
                 ),
               ),
@@ -931,7 +1088,7 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _sendCustomQuestion(),
                         decoration: const InputDecoration(
-                          hintText: '针对本页 PPT 追问或补充描述...',
+                          hintText: '继续追问（会自动记住上方对话）...',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),

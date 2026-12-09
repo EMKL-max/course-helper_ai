@@ -85,6 +85,12 @@ mixin _PptViewMixin on _PresentationPageStateBase {
         top: 16,
         child: _buildPageIndicator(),
       ),
+      if (_slides.isNotEmpty && _currentSlideIndex != _currentLessonSlideIndex)
+        Positioned(
+          left: 16,
+          bottom: 12,
+          child: _buildBackToLiveButton(),
+        ),
       Positioned(
         right: 12,
         top: 16,
@@ -104,48 +110,295 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     });
   }
 
-  Widget _buildPageIndicator() {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 6,
-      ),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: _currentSlideIndex == _currentLessonSlideIndex
-          ? RichText(
-              text: TextSpan(
-                style: const TextStyle(
+  Widget _buildBackToLiveButton() {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Material(
+      color: colorScheme.primaryContainer.withValues(alpha: 0.92),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => _jumpToSlideIndex(_currentLessonSlideIndex),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.my_location,
+                size: 14,
+                color: colorScheme.onPrimaryContainer,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '回到当前页 (${_currentLessonSlideIndex + 1})',
+                style: TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onPrimaryContainer,
                 ),
-                children: [
-                  TextSpan(
-                    text: '当前 ',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                  TextSpan(
-                    text: '${_currentSlideIndex + 1}/$_totalCount',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
               ),
-            )
-          : Text(
-              '${_currentSlideIndex + 1}/$_totalCount',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            ],
+          ),
+        ),
+      ),
     );
+  }
+
+  Widget _buildPageIndicator() {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Material(
+      color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.92),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: _slides.isEmpty ? null : _showSlideDirectorySheet,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 6,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_currentSlideIndex == _currentLessonSlideIndex)
+                RichText(
+                  text: TextSpan(
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    children: [
+                      TextSpan(
+                        text: '当前 ',
+                        style: TextStyle(
+                          color: colorScheme.primary,
+                        ),
+                      ),
+                      TextSpan(
+                        text: '${_currentSlideIndex + 1}/$_totalCount',
+                        style: TextStyle(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                Text(
+                  '${_currentSlideIndex + 1}/$_totalCount',
+                  style: TextStyle(
+                    color: colorScheme.onSurfaceVariant,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.grid_view_rounded,
+                size: 14,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showSlideDirectorySheet() async {
+    if (_slides.isEmpty) return;
+
+    final selectedIndex = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) {
+        final colorScheme = Theme.of(sheetContext).colorScheme;
+        final isLandscape =
+            MediaQuery.of(sheetContext).orientation == Orientation.landscape;
+
+        return DraggableScrollableSheet(
+          initialChildSize: 0.75,
+          minChildSize: 0.45,
+          maxChildSize: 0.94,
+          expand: false,
+          builder: (context, scrollController) {
+            return Column(
+              children: [
+                const SizedBox(height: 8),
+                Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: colorScheme.outlineVariant,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
+                  child: Row(
+                    children: [
+                      Text(
+                        'PPT 目录（共 ${_slides.length} 页）',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (_currentSlideIndex != _currentLessonSlideIndex)
+                        TextButton.icon(
+                          onPressed: () =>
+                              Navigator.of(sheetContext).pop(_currentLessonSlideIndex),
+                          icon: const Icon(Icons.my_location, size: 16),
+                          label: Text('回第 ${_currentLessonSlideIndex + 1} 页'),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.of(sheetContext).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: GridView.builder(
+                    controller: scrollController,
+                    padding: const EdgeInsets.all(12),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: isLandscape ? 4 : 2,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 10,
+                      childAspectRatio: 16 / 10.5,
+                    ),
+                    itemCount: _slides.length,
+                    itemBuilder: (context, index) {
+                      final slide = _slides[index];
+                      final isViewing = index == _currentSlideIndex;
+                      final isLive = index == _currentLessonSlideIndex;
+                      final hasProblem = slide['problem'] != null;
+                      final thumb = ((slide['thumbnail'] as String?)?.trim().isNotEmpty == true
+                              ? slide['thumbnail']
+                              : (slide['coverAlt'] as String?)?.trim().isNotEmpty == true
+                                  ? slide['coverAlt']
+                                  : slide['cover'])
+                          as String?;
+
+                      return GestureDetector(
+                        onTap: () => Navigator.of(sheetContext).pop(index),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isViewing
+                                  ? colorScheme.primary
+                                  : isLive
+                                      ? colorScheme.tertiary
+                                      : colorScheme.outlineVariant,
+                              width: isViewing || isLive ? 2.2 : 1,
+                            ),
+                            color: colorScheme.surfaceContainerHighest,
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (thumb != null && thumb.isNotEmpty)
+                                Image.network(
+                                  thumb,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => const Center(
+                                    child: Icon(Icons.broken_image_outlined),
+                                  ),
+                                )
+                              else
+                                const Center(
+                                  child: Icon(Icons.image_not_supported_outlined),
+                                ),
+                              Positioned(
+                                left: 6,
+                                bottom: 6,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.68),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    isLive ? '第 ${index + 1} 页 · 讲课中' : '第 ${index + 1} 页',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (hasProblem)
+                                Positioned(
+                                  left: 6,
+                                  top: 6,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colorScheme.tertiary,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '题',
+                                      style: TextStyle(
+                                        color: colorScheme.onTertiary,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (isViewing)
+                                Positioned(
+                                  right: 6,
+                                  top: 6,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colorScheme.primary,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '当前浏览',
+                                      style: TextStyle(
+                                        color: colorScheme.onPrimary,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (selectedIndex != null && mounted) {
+      _jumpToSlideIndex(selectedIndex);
+    }
   }
 
   Widget _buildDownloadButton() {
@@ -781,7 +1034,17 @@ mixin _PptViewMixin on _PresentationPageStateBase {
             children: [
               Icon(Icons.checklist, size: 18),
               SizedBox(width: 8),
-              Text('选择页面保存 / 打包'),
+              Text('选择页面保存 / 导出'),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'pdf_all',
+          child: Row(
+            children: [
+              Icon(Icons.picture_as_pdf_outlined, size: 18),
+              SizedBox(width: 8),
+              Text('导出全部为 PDF'),
             ],
           ),
         ),
@@ -812,6 +1075,9 @@ mixin _PptViewMixin on _PresentationPageStateBase {
       await _downloadCurrentPage();
     } else if (result == 'select') {
       await _showSelectSlidesExportSheet();
+    } else if (result == 'pdf_all') {
+      final allIndices = List<int>.generate(_slides.length, (i) => i);
+      await _packageSlidesToPdf(allIndices);
     } else if (result == 'zip_all') {
       final allIndices = List<int>.generate(_slides.length, (i) => i);
       await _packageSlidesToZip(allIndices);
@@ -879,7 +1145,9 @@ mixin _PptViewMixin on _PresentationPageStateBase {
 
     if (selection == null || selection.indices.isEmpty || !mounted) return;
 
-    if (selection.mode == _SlideExportMode.zip) {
+    if (selection.mode == _SlideExportMode.pdf) {
+      await _packageSlidesToPdf(selection.indices);
+    } else if (selection.mode == _SlideExportMode.zip) {
       await _packageSlidesToZip(selection.indices);
     } else {
       await _downloadSlidesToGallery(selection.indices);
@@ -1085,6 +1353,111 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     }
   }
 
+  Future<void> _packageSlidesToPdf(List<int> indices) async {
+    if (_isDownloading) return;
+
+    final targets = <MapEntry<int, String>>[];
+    for (final idx in indices) {
+      final url = _resolveDownloadImageUrl(idx);
+      if (url != null) {
+        targets.add(MapEntry(idx, url));
+      }
+    }
+
+    if (targets.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('没有可导出的页面')),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      _isDownloading = true;
+      _downloadedCount = 0;
+      _downloadTotal = targets.length;
+    });
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('正在将 ${targets.length} 页 PPT 生成 PDF...')),
+      );
+    }
+
+    final imageBytesList = <Uint8List>[];
+    final safeTitle = _sanitizeFileName(_pptTitle);
+
+    try {
+      for (int i = 0; i < targets.length; i++) {
+        final slideIdx = targets[i].key;
+        final url = targets[i].value;
+        try {
+          final file = await DefaultCacheManager().getSingleFile(url);
+          final bytes = await file.readAsBytes();
+          imageBytesList.add(bytes);
+        } catch (e) {
+          logger.e('读取第 ${slideIdx + 1} 页失败：$e');
+        }
+        if (mounted) {
+          setState(() {
+            _downloadedCount = i + 1;
+          });
+        }
+      }
+
+      if (imageBytesList.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('导出失败：未能获取到 PPT 图片')),
+          );
+        }
+        return;
+      }
+
+      final pdfBytes = await PdfBuilder.buildFromImages(imageBytesList);
+      final baseDir = await _resolveExportDirectory();
+      final exportDir = Directory('${baseDir.path}${Platform.pathSeparator}ppt_exports');
+      if (!await exportDir.exists()) {
+        await exportDir.create(recursive: true);
+      }
+
+      final suffix = imageBytesList.length == _slides.length
+          ? '全部${imageBytesList.length}页'
+          : '已选${imageBytesList.length}页';
+      final fileName = '${safeTitle}_$suffix.pdf';
+      final pdfFile = File('${exportDir.path}${Platform.pathSeparator}$fileName');
+      await pdfFile.writeAsBytes(pdfBytes, flush: true);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已生成 PDF：$fileName')),
+        );
+      }
+
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(pdfFile.path, mimeType: 'application/pdf')],
+          subject: fileName,
+          text: '$_pptTitle（PDF 共 ${imageBytesList.length} 页）',
+        ),
+      );
+    } catch (e) {
+      logger.e('导出 PPT 为 PDF 失败：$e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('生成 PDF 失败: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDownloading = false;
+        });
+      }
+    }
+  }
+
   Future<Directory> _resolveExportDirectory() async {
     try {
       final external = await getExternalStorageDirectory();
@@ -1111,7 +1484,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
   }
 }
 
-enum _SlideExportMode { gallery, zip }
+enum _SlideExportMode { gallery, zip, pdf }
 
 class _SlideExportSelection {
   final List<int> indices;
@@ -1523,31 +1896,54 @@ class _SlideSelectBottomSheetState extends State<_SlideSelectBottomSheet> {
             ),
             const Divider(height: 1),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    '已选 ${_selectedIndices.length}/$total 页',
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  OutlinedButton.icon(
-                    onPressed: _selectedIndices.isEmpty
-                        ? null
-                        : () => _confirm(_SlideExportMode.gallery),
-                    icon: const Icon(Icons.photo_library_outlined, size: 18),
-                    label: const Text('存相册'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    onPressed: _selectedIndices.isEmpty
-                        ? null
-                        : () => _confirm(_SlideExportMode.zip),
-                    icon: const Icon(Icons.folder_zip_outlined, size: 18),
-                    label: const Text('打包下载'),
+                  Row(
+                    children: [
+                      Text(
+                        '已选 ${_selectedIndices.length}/$total 页',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      OutlinedButton.icon(
+                        onPressed: _selectedIndices.isEmpty
+                            ? null
+                            : () => _confirm(_SlideExportMode.gallery),
+                        icon: const Icon(Icons.photo_library_outlined, size: 17),
+                        label: const Text('相册'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonalIcon(
+                        onPressed: _selectedIndices.isEmpty
+                            ? null
+                            : () => _confirm(_SlideExportMode.zip),
+                        icon: const Icon(Icons.folder_zip_outlined, size: 17),
+                        label: const Text('ZIP'),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.icon(
+                        onPressed: _selectedIndices.isEmpty
+                            ? null
+                            : () => _confirm(_SlideExportMode.pdf),
+                        icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                        label: const Text('PDF'),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

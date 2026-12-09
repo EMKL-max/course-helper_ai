@@ -27,6 +27,7 @@ import '../../push/notification.dart';
 import '../../utils/logger.dart';
 import '../../utils/storage.dart';
 import '../../utils/time.dart';
+import '../../utils/pdf_builder.dart';
 import '../../utils/zip_builder.dart';
 import '../llm_settings.dart';
 import '../widget/image_thumbnail.dart';
@@ -50,8 +51,21 @@ class PresentationPage extends StatefulWidget {
   State<PresentationPage> createState() => _PresentationPageState();
 }
 
+enum _WsConnectionState {
+  connecting,
+  connected,
+  reconnecting,
+  disconnected,
+  finished,
+}
+
 abstract class _PresentationPageStateBase extends State<PresentationPage> {
   WebSocket? _ws;
+  _WsConnectionState _wsState = _WsConnectionState.connecting;
+  Timer? _wsReconnectTimer;
+  int _wsReconnectAttempts = 0;
+  bool _isPageDisposing = false;
+  bool _isLessonFinished = false;
   final ScrollController _scrollController = ScrollController();
   final PageController _pageController = PageController();
 
@@ -170,6 +184,29 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   int _downloadedCount = 0;
   int _downloadTotal = 0;
 
+  void _jumpToSlideIndex(int targetIndex, {bool animate = true}) {
+    if (targetIndex < 0 || targetIndex >= _slides.length) return;
+
+    setState(() {
+      _currentSlideIndex = targetIndex;
+      _currentProblem = _slides[targetIndex]['problem'];
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageController.hasClients) return;
+
+      if (animate) {
+        _pageController.animateToPage(
+          targetIndex,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeInOut,
+        );
+      } else {
+        _pageController.jumpToPage(targetIndex);
+      }
+    });
+  }
+
   void _toSlide(int slideIndex, {bool animate = true}) {
     final targetIndex = slideIndex - 1;
     if (targetIndex < 0) return;
@@ -282,6 +319,17 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
           continue;
         }
 
+        final isDuplicate = _timeline.any(
+          (e) =>
+              e.type == eventType &&
+              e.code == code &&
+              e.problemId == prob &&
+              e.timestamp.millisecondsSinceEpoch == dt,
+        );
+        if (isDuplicate) {
+          continue;
+        }
+
         setState(() {
           _timeline.add(TimelineEvent(
             type: eventType,
@@ -346,13 +394,17 @@ class _PresentationPageState extends _PresentationPageStateBase
 
   @override
   void dispose() {
+    _isPageDisposing = true;
+    _wsReconnectTimer?.cancel();
     // 发送离开课堂消息
     if (_ws != null) {
       final leaveData = {
         "op": "leavelesson",
         "lessonid": widget.lessonId
       };
-      _ws?.add(jsonEncode(leaveData));
+      try {
+        _ws?.add(jsonEncode(leaveData));
+      } catch (_) {}
     }
 
     _countdownTimer?.cancel();
@@ -437,6 +489,7 @@ class _PresentationPageState extends _PresentationPageStateBase
         appBar: _isFullScreen ? null : AppBar(
         title: Text(widget.title),
         actions: [
+          _buildWsStatusAction(),
           IconButton(
             icon: const Icon(Icons.auto_awesome),
             tooltip: 'AI 讲解当前页 PPT',

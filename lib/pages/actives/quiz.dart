@@ -9,10 +9,13 @@ import 'package:image_picker/image_picker.dart';
 import '../../../api/api_service.dart';
 import '../../../api/quiz.dart';
 import '../../../api/image.dart';
+import '../../llm/llm_client.dart';
+import '../../llm/llm_config.dart';
 import '../../../models/user.dart';
 import '../../../models/active.dart';
 import '../../../session/account.dart';
 import '../../../utils/logger.dart';
+import '../llm_settings.dart';
 import '../widget/accounts_selector.dart';
 import '../widget/image_thumbnail.dart';
 
@@ -107,6 +110,12 @@ class _QuizPageState extends State<QuizPage> {
   List<User> _selectedAccounts = [];
   User? _currentUser;
   List<User>? _initialSelectedAccounts;
+
+  // AI 解析状态（按题目下标缓存）
+  final Map<int, ProblemAnalysisResult> _aiResults = {};
+  final Map<int, String> _aiErrors = {};
+  final Set<int> _analyzingIndices = {};
+  final Map<int, CancelToken> _aiCancelTokens = {};
   
   @override
   void initState() {
@@ -168,6 +177,10 @@ class _QuizPageState extends State<QuizPage> {
   void dispose() {
     _countdownTimer?.cancel();
     _remainingTimeNotifier.dispose();
+    for (final token in _aiCancelTokens.values) {
+      token.cancel('page_disposed');
+    }
+    _aiCancelTokens.clear();
     // 清理所有输入控制器
     for (var controller in _controllers.values) {
       controller.dispose();
@@ -532,9 +545,273 @@ class _QuizPageState extends State<QuizPage> {
             
             // 题目选项或输入框
             _buildQuizContent(quiz, index),
+            const SizedBox(height: 10),
+            _buildQuizAiControls(quiz, index),
           ],
         ),
       ),
+    );
+  }
+
+  Future<bool> _ensureLlmConfigured() async {
+    if (LlmConfigStorage.load().isConfigured) return true;
+    if (!mounted) return false;
+
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('未配置大模型 API'),
+        content: const Text('使用 AI 解析前，请先配置 DeepSeek API Key 与模型。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('去配置'),
+          ),
+        ],
+      ),
+    );
+
+    if (go == true && mounted) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const LlmSettingsPage()),
+      );
+      return LlmConfigStorage.load().isConfigured;
+    }
+    return false;
+  }
+
+  Future<void> _analyzeQuiz(dynamic quiz, int index) async {
+    final configured = await _ensureLlmConfigured();
+    if (!configured || !mounted) return;
+
+    _aiCancelTokens[index]?.cancel('new_request');
+    final token = CancelToken();
+    _aiCancelTokens[index] = token;
+
+    setState(() {
+      _analyzingIndices.add(index);
+      _aiErrors.remove(index);
+    });
+
+    try {
+      final quizType = (quiz['type'] as num?)?.toInt() ?? -1;
+      final stemText = _extractTextFromHtml((quiz['content'] ?? '').toString());
+      final rawAnswers = quiz['answer'] as List?;
+      final options = <Map<String, String>>[];
+
+      if (rawAnswers != null &&
+          (quizType == 0 || quizType == 1 || quizType == 3 || quizType == 16)) {
+        for (final opt in rawAnswers) {
+          final key = (opt['name'] ?? '').toString();
+          final label = _getOptionLabel(opt, quizType);
+          final content = _extractTextFromHtml((opt['content'] ?? '').toString());
+          options.add({'key': key, 'label': label, 'content': content});
+        }
+      }
+
+      final blankCount = quizType == 2
+          ? ((quiz['personAnswer']?['blankAnswer'] as List?)?.length ??
+              rawAnswers?.length ??
+              0)
+          : 0;
+
+      final result = await LlmClient.instance.analyzeChaoXingQuiz(
+        typeName: _getQuizTypeName(quizType),
+        quizType: quizType,
+        stemText: stemText,
+        options: options,
+        blankCount: blankCount,
+        cancelToken: token,
+      );
+
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _aiResults[index] = result;
+        _analyzingIndices.remove(index);
+      });
+    } catch (e) {
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _aiErrors[index] = e.toString();
+        _analyzingIndices.remove(index);
+      });
+    }
+  }
+
+  void _applyQuizAiSuggestion(dynamic quiz, int index, ProblemAnalysisResult result) {
+    if (!result.hasSuggestion) return;
+    final quizType = (quiz['type'] as num?)?.toInt() ?? -1;
+
+    switch (quizType) {
+      case 0: // 单选
+      case 3: // 判断
+      case 16: // 判断
+        if (result.suggestedOptions.isEmpty) return;
+        setState(() {
+          quiz['personAnswer']['myoption'] = result.suggestedOptions.first;
+        });
+        break;
+      case 1: // 多选
+        if (result.suggestedOptions.isEmpty) return;
+        final sorted = List<String>.from(result.suggestedOptions)..sort();
+        setState(() {
+          quiz['personAnswer']['myoption'] = sorted.join('');
+        });
+        break;
+      case 2: // 填空
+        final blanks = quiz['personAnswer']['blankAnswer'] as List?;
+        if (blanks == null || blanks.isEmpty || result.suggestedBlanks.isEmpty) {
+          return;
+        }
+        setState(() {
+          for (int i = 0; i < blanks.length && i < result.suggestedBlanks.length; i++) {
+            final value = result.suggestedBlanks[i];
+            blanks[i]['content'] = value;
+            final controller = _controllers['blank_${index}_$i'];
+            if (controller != null) {
+              controller.text = value;
+            }
+          }
+        });
+        break;
+      case 4: // 简答等主观题
+      case 5:
+      case 6:
+      case 7:
+      case 18:
+        final text = result.suggestedText?.trim();
+        if (text == null || text.isEmpty) return;
+        setState(() {
+          quiz['personAnswer']['content'] = text;
+          final controller = _controllers['short_$index'];
+          if (controller != null) {
+            controller.text = text;
+          }
+        });
+        break;
+      default:
+        return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已填入第 ${index + 1} 题 AI 建议答案，请核对后提交')),
+    );
+  }
+
+  Widget _buildQuizAiControls(dynamic quiz, int index) {
+    final isLoading = _analyzingIndices.contains(index);
+    final result = _aiResults[index];
+    final error = _aiErrors[index];
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (result != null && result.hasSuggestion && !isLoading) ...[
+              FilledButton.tonalIcon(
+                onPressed: () => _applyQuizAiSuggestion(quiz, index, result),
+                icon: const Icon(Icons.edit_note, size: 18),
+                label: const Text('一键填入'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            OutlinedButton.icon(
+              onPressed: isLoading ? null : () => _analyzeQuiz(quiz, index),
+              icon: isLoading
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.auto_awesome, size: 16),
+              label: Text(isLoading ? '解析中...' : (result == null ? 'AI 解析' : '重新解析')),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ],
+        ),
+        if (error != null)
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              error,
+              style: TextStyle(fontSize: 12.5, color: colorScheme.onErrorContainer),
+            ),
+          ),
+        if (result != null)
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: colorScheme.outlineVariant),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (result.hasSuggestion) ...[
+                  Text(
+                    '建议答案：${result.suggestionSummary}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                if (result.reasoningContent != null &&
+                    result.reasoningContent!.isNotEmpty)
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 6),
+                    dense: true,
+                    title: Text(
+                      '查看思考过程',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    children: [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: SelectableText(
+                          result.reasoningContent!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                SelectableText(
+                  result.analysis,
+                  style: const TextStyle(fontSize: 13, height: 1.45),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 
@@ -1037,6 +1314,18 @@ class _QuizPageState extends State<QuizPage> {
         title: Text(widget.active.name),
         backgroundColor: Theme.of(context).colorScheme.primary,
         foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.tune),
+            tooltip: '大模型设置',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const LlmSettingsPage()),
+              );
+            },
+          ),
+        ],
       ),
       body: Column(
         children: [

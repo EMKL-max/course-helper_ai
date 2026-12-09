@@ -390,6 +390,174 @@ class LlmClient {
     return _parseProblemAnalysis(problem, response);
   }
 
+  /// 学习通随堂练习题目 AI 解析
+  Future<ProblemAnalysisResult> analyzeChaoXingQuiz({
+    required String typeName,
+    required int quizType,
+    required String stemText,
+    List<Map<String, String>> options = const [],
+    int blankCount = 0,
+    CancelToken? cancelToken,
+  }) async {
+    final config = LlmConfigStorage.load();
+    final baseSystemPrompt =
+        '你是一位专业的大学课程助教，负责帮助学生理解学习通随堂练习题目并给出解题解析与参考答案建议。\n'
+        '请严格按以下 JSON 格式回复（不要输出多余的 Markdown 包裹之外的说明，确保 JSON 可解析）：\n'
+        '{\n'
+        '  "analysis": "清晰的解题思路与各选项/要点分析（中文）",\n'
+        '  "suggestedOptions": ["仅在单选/多选/判断题中填写选项标识（如 A、B 或题目给定的 key）；其他题型留空数组 []"],\n'
+        '  "suggestedBlanks": ["仅在填空题中按空顺序填写每个空的答案；其他题型留空数组 []"],\n'
+        '  "suggestedText": "仅在简答/论述/名词解释/计算/口语等主观题中填写可直接填入答题框的精炼作答内容；其他题型填 null"\n'
+        '}';
+
+    final systemPrompt = config.systemPrompt.trim().isNotEmpty
+        ? '${config.systemPrompt.trim()}\n\n$baseSystemPrompt'
+        : baseSystemPrompt;
+
+    final userBuffer = StringBuffer()
+      ..writeln('平台：学习通随堂练习')
+      ..writeln('题型：$typeName')
+      ..writeln('\n【题干】')
+      ..writeln(stemText.trim().isNotEmpty ? stemText.trim() : '（题干为空）');
+
+    if (options.isNotEmpty) {
+      userBuffer.writeln('\n【选项】');
+      for (final opt in options) {
+        final key = opt['key'] ?? '';
+        final label = opt['label'] ?? key;
+        final content = opt['content'] ?? '';
+        if (label != key) {
+          userBuffer.writeln('$key（$label）. $content');
+        } else {
+          userBuffer.writeln('$key. $content');
+        }
+      }
+    }
+
+    if (quizType == 2 && blankCount > 0) {
+      userBuffer.writeln('\n【填空数量】共 $blankCount 个空，请在 suggestedBlanks 中按顺序给出 $blankCount 个答案。');
+    }
+
+    final response = await chat(
+      messages: [
+        {'role': 'system', 'content': systemPrompt},
+        {'role': 'user', 'content': userBuffer.toString()},
+      ],
+      cancelToken: cancelToken,
+    );
+
+    final decoded = _tryDecodeJsonObject(response.content);
+    if (decoded == null) {
+      return ProblemAnalysisResult(
+        analysis: response.content,
+        reasoningContent: response.reasoningContent,
+      );
+    }
+
+    final analysis = (decoded['analysis'] ?? response.content).toString().trim();
+
+    // 映射选项 key 与 label 到真实 option['name']
+    final keyLookup = <String, String>{};
+    for (final opt in options) {
+      final k = (opt['key'] ?? '').trim();
+      final l = (opt['label'] ?? '').trim();
+      if (k.isNotEmpty) {
+        keyLookup[k.toUpperCase()] = k;
+        if (l.isNotEmpty) {
+          keyLookup[l.toUpperCase()] = k;
+        }
+      }
+    }
+
+    final List<String> suggestedOptions = [];
+    final isChoiceType = quizType == 0 || quizType == 1 || quizType == 3 || quizType == 16;
+    if (isChoiceType && decoded['suggestedOptions'] is List && keyLookup.isNotEmpty) {
+      for (final item in decoded['suggestedOptions'] as List) {
+        final norm = item.toString().trim().toUpperCase();
+        final matched = keyLookup[norm];
+        if (matched != null && !suggestedOptions.contains(matched)) {
+          suggestedOptions.add(matched);
+        }
+      }
+    }
+
+    List<String> finalOptions = suggestedOptions;
+    if ((quizType == 0 || quizType == 3 || quizType == 16) && finalOptions.length > 1) {
+      finalOptions = [finalOptions.first];
+    }
+
+    final List<String> suggestedBlanks = [];
+    if (quizType == 2 && decoded['suggestedBlanks'] is List) {
+      for (final item in decoded['suggestedBlanks'] as List) {
+        suggestedBlanks.add(item.toString().trim());
+      }
+    }
+
+    String? suggestedText;
+    final isSubjective = quizType == 4 ||
+        quizType == 5 ||
+        quizType == 6 ||
+        quizType == 7 ||
+        quizType == 18;
+    if (isSubjective && decoded['suggestedText'] != null) {
+      final text = decoded['suggestedText'].toString().trim();
+      if (text.isNotEmpty && text.toLowerCase() != 'null') {
+        suggestedText = text;
+      }
+    }
+
+    return ProblemAnalysisResult(
+      analysis: analysis.isNotEmpty ? analysis : response.content,
+      reasoningContent: response.reasoningContent,
+      suggestedOptions: finalOptions,
+      suggestedBlanks: suggestedBlanks,
+      suggestedText: suggestedText,
+    );
+  }
+
+  /// 学习通主题讨论 AI 辅助生成回复草稿
+  Future<LlmResponse> draftTopicDiscussionReply({
+    required String title,
+    required String content,
+    List<String> sampleReplies = const [],
+    String? styleHint,
+    CancelToken? cancelToken,
+  }) async {
+    final config = LlmConfigStorage.load();
+    final systemPrompt = config.systemPrompt.trim().isNotEmpty
+        ? config.systemPrompt.trim()
+        : '你是一位大学生课程助手，请根据主题讨论的内容起草一段自然、真诚、条理清晰的中文课堂讨论回复。直接输出可直接发送的回复正文，不要加“以下是回复”之类的开场白或引号。';
+
+    final buffer = StringBuffer()
+      ..writeln('【讨论主题】')
+      ..writeln(title.trim().isNotEmpty ? title.trim() : '（无标题）')
+      ..writeln('\n【主题内容】')
+      ..writeln(content.trim().isNotEmpty ? content.trim() : '（无详细正文）');
+
+    if (sampleReplies.isNotEmpty) {
+      buffer.writeln('\n【同学参考回复（仅供了解讨论语境，请写出有自己视角的新回复，不要照抄）】');
+      for (final r in sampleReplies.take(4)) {
+        final clipped = r.length > 150 ? '${r.substring(0, 150)}...' : r;
+        buffer.writeln('- $clipped');
+      }
+    }
+
+    final style = styleHint?.trim();
+    if (style != null && style.isNotEmpty) {
+      buffer.writeln('\n【写作要求】$style');
+    } else {
+      buffer.writeln('\n【写作要求】语言自然像真实学生发言，观点明确，字数控制在 80～180 字左右。');
+    }
+
+    return chat(
+      messages: [
+        {'role': 'system', 'content': systemPrompt},
+        {'role': 'user', 'content': buffer.toString()},
+      ],
+      cancelToken: cancelToken,
+    );
+  }
+
   ProblemAnalysisResult _parseProblemAnalysis(
     Problem problem,
     LlmResponse response,

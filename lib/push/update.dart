@@ -78,6 +78,14 @@ class Update {
               ),
               const SizedBox(height: 4),
               Text(releaseNotes),
+              const SizedBox(height: 12),
+              Text(
+                '提示：当前为自定义签名与功能增强版，直接安装原作者官方安装包会因签名不同无法覆盖，且不包含自定义 AI 等功能。',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
             ],
           ),
         ),

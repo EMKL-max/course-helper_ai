@@ -76,15 +76,47 @@ mixin _ConnectMixin on _PresentationPageStateBase {
     }
   }
 
-  Future<void> _connectWebSocket() async {
-    try {
-      late String lessonUrl;
-      final currentServerName = PlatformManager().currentServer.name;
-      lessonUrl = currentServerName == 'yuketang'?
-      'wss://www.yuketang.cn/wsapp/' : 'wss://$currentServerName.yuketang.cn/wsapp/';
+  Future<void> _connectWebSocket({bool isReconnect = false}) async {
+    if (_isPageDisposing || _isLessonFinished) return;
 
-      final ws = await WebSocket.connect(lessonUrl);
+    _wsReconnectTimer?.cancel();
+    final previousWs = _ws;
+    _ws = null;
+    try {
+      await previousWs?.close();
+    } catch (_) {}
+
+    if (mounted) {
+      setState(() {
+        _wsState = isReconnect
+            ? _WsConnectionState.reconnecting
+            : _WsConnectionState.connecting;
+      });
+    }
+
+    try {
+      final currentServerName = PlatformManager().currentServer.name;
+      final lessonUrl = currentServerName == 'yuketang'
+          ? 'wss://www.yuketang.cn/wsapp/'
+          : 'wss://$currentServerName.yuketang.cn/wsapp/';
+
+      final ws = await WebSocket.connect(lessonUrl).timeout(
+        const Duration(seconds: 15),
+      );
+      if (_isPageDisposing || _isLessonFinished) {
+        await ws.close();
+        return;
+      }
+
+      ws.pingInterval = const Duration(seconds: 25);
       _ws = ws;
+      _wsReconnectAttempts = 0;
+
+      if (mounted) {
+        setState(() {
+          _wsState = _WsConnectionState.connected;
+        });
+      }
 
       final helloData = {
         "op": "hello",
@@ -100,10 +132,117 @@ mixin _ConnectMixin on _PresentationPageStateBase {
         (message) {
           _handleMessage(message);
         },
+        onError: (Object error) {
+          logger.w('WebSocket 连接异常：$error');
+          if (_ws == ws) {
+            _ws = null;
+            _scheduleReconnect();
+          }
+        },
+        onDone: () {
+          logger.i('WebSocket 连接已关闭（code=${ws.closeCode}）');
+          if (_ws == ws) {
+            _ws = null;
+            _scheduleReconnect();
+          }
+        },
+        cancelOnError: true,
       );
     } catch (e) {
       logger.e('WebSocket 连接失败：$e');
+      _scheduleReconnect();
     }
+  }
+
+  void _scheduleReconnect() {
+    if (_isPageDisposing || _isLessonFinished || !mounted) return;
+
+    _wsReconnectTimer?.cancel();
+    _wsReconnectAttempts++;
+
+    const delays = [2, 4, 8, 15, 30];
+    final delaySec = delays[(_wsReconnectAttempts - 1).clamp(0, delays.length - 1).toInt()];
+
+    setState(() {
+      _wsState = _WsConnectionState.reconnecting;
+    });
+
+    _wsReconnectTimer = Timer(Duration(seconds: delaySec), () {
+      if (_isPageDisposing || _isLessonFinished || !mounted) return;
+      _connectWebSocket(isReconnect: true);
+    });
+  }
+
+  Future<void> _manualReconnect() async {
+    if (_isLessonFinished) return;
+    _wsReconnectAttempts = 0;
+    await _connectWebSocket(isReconnect: true);
+  }
+
+  Widget _buildWsStatusAction() {
+    Color dotColor;
+    String label;
+    String tooltip;
+
+    switch (_wsState) {
+      case _WsConnectionState.connected:
+        dotColor = Colors.green;
+        label = '已连接';
+        tooltip = '课堂连接正常，点击可手动重连';
+        break;
+      case _WsConnectionState.connecting:
+        dotColor = Colors.amber;
+        label = '连接中';
+        tooltip = '正在连接课堂';
+        break;
+      case _WsConnectionState.reconnecting:
+        dotColor = Colors.orange;
+        label = '重连中';
+        tooltip = '连接断开，正在自动重连，点击立即重试';
+        break;
+      case _WsConnectionState.disconnected:
+        dotColor = Colors.red;
+        label = '已断开';
+        tooltip = '连接已断开，点击重连';
+        break;
+      case _WsConnectionState.finished:
+        dotColor = Colors.grey;
+        label = '已下课';
+        tooltip = '课堂已结束';
+        break;
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 2),
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _isLessonFinished ? null : _manualReconnect,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _handleMessage(dynamic message) async {
@@ -118,6 +257,13 @@ mixin _ConnectMixin on _PresentationPageStateBase {
       switch (op) {
         case 'hello':
           if (messageText == 'lesson finished') {
+            _isLessonFinished = true;
+            _wsReconnectTimer?.cancel();
+            if (mounted) {
+              setState(() {
+                _wsState = _WsConnectionState.finished;
+              });
+            }
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -288,7 +434,10 @@ mixin _ConnectMixin on _PresentationPageStateBase {
             final dt = eventData['dt'];
 
             if (code == 'LESSON_FINISH') {
+              _isLessonFinished = true;
+              _wsReconnectTimer?.cancel();
               setState(() {
+                _wsState = _WsConnectionState.finished;
                 _timeline.add(TimelineEvent(
                   type: 'event',
                   code: code,
