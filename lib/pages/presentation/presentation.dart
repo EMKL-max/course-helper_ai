@@ -344,7 +344,7 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
         _currentPresentationTitle = cached.title;
         _currentSlideIndex = targetIndex;
         _currentProblem = cached.slides.isNotEmpty
-            ? cached.slides[targetIndex]['problem']
+            ? cached.slides[targetIndex]['problem'] as Problem?
             : null;
         _isLoading = false;
       });
@@ -365,16 +365,18 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
       final pptData = await RCCourseApi().getPresentation(presentationId);
       if (pptData != null) {
         final presentation = Presentation.fromJson(pptData);
-        final slides = presentation.slides
-            .map((slide) => {
-                  'index': slide.index,
-                  'cover': slide.cover,
-                  'coverAlt': slide.coverAlt,
-                  'thumbnail': slide.thumbnail,
-                  'shapes': slide.shapes,
-                  'note': slide.note,
-                  'problem': slide.problem,
-                })
+        final List<Map<String, dynamic>> slides = presentation.slides
+            .map<Map<String, dynamic>>(
+              (slide) => {
+                'index': slide.index,
+                'cover': slide.cover,
+                'coverAlt': slide.coverAlt,
+                'thumbnail': slide.thumbnail,
+                'shapes': slide.shapes,
+                'note': slide.note,
+                'problem': slide.problem,
+              },
+            )
             .toList();
 
         final cachedItem = _CachedPresentation(
@@ -397,8 +399,9 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
           _currentPresentationId = presentationId;
           _currentPresentationTitle = presentation.title;
           _currentSlideIndex = targetIndex;
-          _currentProblem =
-              slides.isNotEmpty ? slides[targetIndex]['problem'] : null;
+          _currentProblem = slides.isNotEmpty
+              ? slides[targetIndex]['problem'] as Problem?
+              : null;
           _isLoading = false;
         });
 
