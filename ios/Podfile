@@ -33,6 +33,8 @@ target 'Runner' do
   use_modular_headers!
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+  # BMKLocationKit 2.1.5 的 zip 改为 xcframework 但 podspec 未同步更新导致头文件丢失，锁定 2.1.4
+  pod 'BMKLocationKit', '2.1.4'
   pod 'GoogleMLKit/TextRecognitionChinese', '~> 9.0.0'
 end
 
