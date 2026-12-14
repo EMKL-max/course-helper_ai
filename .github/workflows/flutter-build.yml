@@ -2,10 +2,17 @@ name: Flutter Build and Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - master
+    paths:
+      - 'ios/Podfile'
+      - '.github/workflows/flutter-build.yml'
   workflow_dispatch:
     inputs:
+      build_android:
+        description: '构建 Android 安装包 (.apk)'
+        type: boolean
+        default: true
       build_ios:
         description: '同时构建 iOS 未签名安装包 (.ipa)'
         type: boolean
@@ -26,6 +33,7 @@ jobs:
   build-android:
     name: Build (android)
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.build_android != false
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -131,9 +139,43 @@ jobs:
           sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = 15.5;/g" \
             Runner.xcodeproj/project.pbxproj
 
-      - name: Install CocoaPods
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile', 'pubspec.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+
+      - name: Configure curl for resilient Pod downloads
+        run: |
+          cat << 'EOF' > ~/.curlrc
+          http1.1
+          retry = 5
+          retry-delay = 5
+          retry-all-errors
+          connect-timeout = 30
+          EOF
+
+      - name: Install CocoaPods (with retry)
         working-directory: ios
-        run: pod install --repo-update
+        run: |
+          set +e
+          for attempt in 1 2 3 4; do
+            echo "=== pod install attempt $attempt ==="
+            if [ "$attempt" -eq 1 ]; then
+              pod install --repo-update
+            else
+              pod install
+            fi
+            status=$?
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            echo "pod install failed (exit $status), retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Build iOS release (no codesign)
         run: flutter build ios --release --no-codesign
