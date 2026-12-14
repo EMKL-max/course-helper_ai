@@ -211,12 +211,13 @@ class RCCourseApi extends Api {
     return contentList;
   }
 
-  Future<int?> checkIn(String lessonId) async {
+  Future<int?> checkIn(String lessonId, {String? ticket}) async {
     final url = '/api/v3/lesson/checkin';
     final jsonData = {
       'source': 21,
       'lessonId': lessonId,
-      'joinIfNotIn': true
+      'joinIfNotIn': true,
+      if (ticket != null) 'ticket': ticket,
     };
     final response = await ApiService.sendRequest(url, method: 'POST', body: jsonData, userId: user?.uid);
     if (response == null) return null;
@@ -243,8 +244,28 @@ class RCCourseApi extends Api {
     final int code = data['code'];
     if (code == 0) {
       final lessonId = data['data']['value'];
-      final response = await checkIn(lessonId);
-      return response;
+
+      final verifyUrl = '/api/v3/app/qr-code/verify';
+      final verifyBody = {
+        'qrContent': qrCodeUrl,
+        'qrTime': DateTime.now().millisecondsSinceEpoch,
+      };
+      final verifyResponse = await ApiService.sendRequest(
+        verifyUrl,
+        method: 'POST',
+        body: verifyBody,
+        userId: user?.uid,
+      );
+      final verifyData = verifyResponse?.data;
+      if (verifyData == null) return null;
+
+      final int verifyCode = verifyData['code'];
+      if (verifyCode == 0) {
+        final ticket = verifyData['data']?['ticket'] ?? data['data']?['ticket'];
+        return await checkIn(lessonId, ticket: ticket?.toString());
+      } else {
+        return verifyCode;
+      }
     } else {
       return code;
     }
