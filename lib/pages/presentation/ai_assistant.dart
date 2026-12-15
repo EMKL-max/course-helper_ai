@@ -743,13 +743,14 @@ class _SlideAiBottomSheetState extends State<_SlideAiBottomSheet> {
               _cachedImageBytes != null &&
               _cachedImageBytes!.isNotEmpty) {
             final b64 = base64Encode(_cachedImageBytes!);
+            final mime = LlmClient.detectImageMimeType(_cachedImageBytes!);
             apiMessages.add({
               'role': 'user',
               'content': [
                 {'type': 'text', 'text': firstUserText},
                 {
                   'type': 'image_url',
-                  'image_url': {'url': 'data:image/jpeg;base64,$b64'},
+                  'image_url': {'url': 'data:$mime;base64,$b64'},
                 },
               ],
             });

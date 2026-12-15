@@ -108,7 +108,7 @@ mixin _ConnectMixin on _PresentationPageStateBase {
         return;
       }
 
-      ws.pingInterval = const Duration(seconds: 25);
+      // 注意：雨课堂 wsapp 服务端不兼容标准 RFC6455 Ping 帧（会返回 code=1002 断开），禁止设置 pingInterval
       _ws = ws;
       _wsReconnectAttempts = 0;
 
@@ -151,6 +151,17 @@ mixin _ConnectMixin on _PresentationPageStateBase {
     } catch (e) {
       logger.e('WebSocket 连接失败：$e');
       _scheduleReconnect();
+    }
+  }
+
+  Future<void> _syncOnResume() async {
+    if (_isPageDisposing || _isLessonFinished) return;
+    // 从后台/锁屏切回前台时，若连接已断开或超过 60 秒未收到消息，主动重连拉取最新课件状态
+    final now = DateTime.now();
+    final stale = _lastWsMessageAt != null &&
+        now.difference(_lastWsMessageAt!).inSeconds >= 60;
+    if (_ws == null || stale) {
+      await _manualReconnect();
     }
   }
 
@@ -247,6 +258,7 @@ mixin _ConnectMixin on _PresentationPageStateBase {
 
   void _handleMessage(dynamic message) async {
     try {
+      _lastWsMessageAt = DateTime.now();
       final data = jsonDecode(message);
       final op = data['op'];
 

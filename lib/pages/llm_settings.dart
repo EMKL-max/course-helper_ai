@@ -22,6 +22,7 @@ class _LlmSettingsPageState extends State<LlmSettingsPage> {
   bool _enableVision = false;
   bool _obscureApiKey = true;
   bool _isTesting = false;
+  bool _isFetchingModels = false;
   bool _isSaving = false;
   String? _testMessage;
   bool _testSuccess = false;
@@ -70,6 +71,110 @@ class _LlmSettingsPageState extends State<LlmSettingsPage> {
         _timeoutSeconds = 120;
       }
     });
+  }
+
+  Future<void> _pickModelFromApi() async {
+    if (_isFetchingModels) return;
+    final config = _buildCurrentConfig();
+    if (config.baseUrl.isEmpty || config.apiKey.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先填写 Base URL 和 API Key')),
+      );
+      return;
+    }
+
+    setState(() {
+      _isFetchingModels = true;
+    });
+
+    try {
+      final models = await LlmClient.instance.fetchAvailableModels(config);
+      if (!mounted) return;
+      if (models.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未获取到可用模型列表，请手动填写模型名')),
+        );
+        return;
+      }
+
+      final selected = await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (sheetContext) {
+          return DraggableScrollableSheet(
+            initialChildSize: 0.65,
+            minChildSize: 0.4,
+            maxChildSize: 0.9,
+            expand: false,
+            builder: (context, scrollController) {
+              return Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          '选择可用模型（共 ${models.length} 个）',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.of(sheetContext).pop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: ListView.builder(
+                      controller: scrollController,
+                      itemCount: models.length,
+                      itemBuilder: (context, index) {
+                        final id = models[index];
+                        final isCurrent = id == _modelController.text.trim();
+                        return ListTile(
+                          title: Text(id),
+                          trailing: isCurrent
+                              ? Icon(
+                                  Icons.check,
+                                  color: Theme.of(context).colorScheme.primary,
+                                )
+                              : null,
+                          onTap: () => Navigator.of(sheetContext).pop(id),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      );
+
+      if (selected != null && mounted) {
+        setState(() {
+          _modelController.text = selected;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isFetchingModels = false;
+        });
+      }
+    }
   }
 
   Future<void> _testConnection() async {
@@ -232,10 +337,21 @@ class _LlmSettingsPageState extends State<LlmSettingsPage> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _modelController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: '模型名称',
                 hintText: LlmConfig.defaultModel,
-                border: OutlineInputBorder(),
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  tooltip: '拉取当前 Key 可用模型列表',
+                  icon: _isFetchingModels
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.list_alt),
+                  onPressed: _isFetchingModels ? null : _pickModelFromApi,
+                ),
               ),
               onChanged: (_) => setState(() {}),
               validator: (value) {

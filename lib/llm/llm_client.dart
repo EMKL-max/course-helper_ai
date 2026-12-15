@@ -162,7 +162,8 @@ class LlmClient {
         throw const LlmException('账户余额不足（HTTP 402），请检查 DeepSeek 账户余额');
       }
       if (statusCode == 404) {
-        throw const LlmException('接口地址或模型名称不存在（HTTP 404），请检查 Base URL 与模型名');
+        final detail = serverMessage != null ? '：$serverMessage' : '';
+        throw LlmException('接口地址或模型名称不存在（HTTP 404）$detail');
       }
       if (statusCode == 429) {
         throw const LlmException('请求过于频繁或触发限流（HTTP 429），请稍后重试');
@@ -188,6 +189,80 @@ class LlmClient {
     return response.content.isNotEmpty ? response.content : 'OK';
   }
 
+  Future<List<String>> fetchAvailableModels(LlmConfig config) async {
+    if (config.baseUrl.trim().isEmpty || config.apiKey.trim().isEmpty) {
+      throw const LlmException('请先填写 Base URL 和 API Key');
+    }
+
+    var base = config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.endsWith('/chat/completions')) {
+      base = base.substring(0, base.length - '/chat/completions'.length);
+    }
+    final modelsUrl = '$base/models';
+
+    final dio = _buildDio(config);
+    try {
+      final response = await dio.get(modelsUrl);
+      final data = response.data;
+      final List<String> ids = [];
+
+      if (data is Map<String, dynamic>) {
+        final list = data['data'] ?? data['models'];
+        if (list is List) {
+          for (final item in list) {
+            if (item is Map) {
+              final rawId = (item['id'] ?? item['name'] ?? '').toString().trim();
+              if (rawId.isEmpty) continue;
+              final normalized = rawId.startsWith('models/')
+                  ? rawId.substring('models/'.length)
+                  : rawId;
+              if (!ids.contains(normalized)) {
+                ids.add(normalized);
+              }
+            } else if (item is String && item.trim().isNotEmpty) {
+              ids.add(item.trim());
+            }
+          }
+        }
+      }
+      ids.sort();
+      return ids;
+    } on DioException catch (e) {
+      final statusCode = e.response?.statusCode;
+      final msg = _extractErrorMessage(e.response?.data);
+      final detail = msg != null ? '：$msg' : '';
+      throw LlmException(
+        statusCode != null
+            ? '拉取模型列表失败（HTTP $statusCode）$detail'
+            : '拉取模型列表失败：${e.message ?? e.toString()}',
+      );
+    } finally {
+      dio.close();
+    }
+  }
+
+  static String detectImageMimeType(Uint8List bytes) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    return 'image/jpeg';
+  }
+
   Map<String, dynamic> _buildUserMessage(
     String text, {
     Uint8List? imageBytes,
@@ -195,13 +270,14 @@ class LlmClient {
   }) {
     if (enableVision && imageBytes != null && imageBytes.isNotEmpty) {
       final base64Image = base64Encode(imageBytes);
+      final mime = detectImageMimeType(imageBytes);
       return {
         'role': 'user',
         'content': [
           {'type': 'text', 'text': text},
           {
             'type': 'image_url',
-            'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
+            'image_url': {'url': 'data:$mime;base64,$base64Image'},
           },
         ],
       };

@@ -76,6 +76,7 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   _WsConnectionState _wsState = _WsConnectionState.connecting;
   Timer? _wsReconnectTimer;
   int _wsReconnectAttempts = 0;
+  DateTime? _lastWsMessageAt;
   bool _isPageDisposing = false;
   bool _isLessonFinished = false;
   final ScrollController _scrollController = ScrollController();
@@ -107,18 +108,69 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   }
 
   void _registerPresentationsFromTimeline(List timeline) {
+    // 先收集每个时间戳对应的 slide pres，再把 SHOW_PRESENTATION 的标题关联到对应课件 ID
+    final Map<dynamic, String> dtToPres = {};
+    String? lastPres;
+
     for (final event in timeline) {
       if (event is! Map) continue;
       final pres = event['pres']?.toString();
-      if (pres == null || pres.isEmpty) continue;
-      final title = event['title']?.toString();
+      if (pres != null && pres.isNotEmpty) {
+        lastPres = pres;
+        _registerPresentationId(pres);
+        if (event['dt'] != null) {
+          dtToPres[event['dt']] = pres;
+        }
+      }
+    }
+
+    String? nearestPres = lastPres;
+    for (int i = 0; i < timeline.length; i++) {
+      final event = timeline[i];
+      if (event is! Map) continue;
+      final pres = event['pres']?.toString();
+      if (pres != null && pres.isNotEmpty) {
+        nearestPres = pres;
+      }
+
       final isPresentationTitle = event['type'] == 'event' &&
           (event['code'] == 'SHOW_PRESENTATION' ||
               event['code'] == 'START_PRESENTATION');
-      _registerPresentationId(
-        pres,
-        title: isPresentationTitle ? title : null,
-      );
+      if (!isPresentationTitle) continue;
+
+      String? targetPres = pres;
+      if ((targetPres == null || targetPres.isEmpty) && event['dt'] != null) {
+        targetPres = dtToPres[event['dt']];
+      }
+      if (targetPres == null || targetPres.isEmpty) {
+        // 向前后查找最近的 slide 事件获取 pres
+        for (int offset = 1; offset <= 3; offset++) {
+          if (i + offset < timeline.length && timeline[i + offset] is Map) {
+            final nextPres = timeline[i + offset]['pres']?.toString();
+            if (nextPres != null && nextPres.isNotEmpty) {
+              targetPres = nextPres;
+              break;
+            }
+          }
+          if (i - offset >= 0 && timeline[i - offset] is Map) {
+            final prevPres = timeline[i - offset]['pres']?.toString();
+            if (prevPres != null && prevPres.isNotEmpty) {
+              targetPres = prevPres;
+              break;
+            }
+          }
+        }
+      }
+      targetPres ??= nearestPres;
+
+      String? title;
+      final replace = event['replace'];
+      if (replace is List && replace.isNotEmpty && replace.first != null) {
+        title = replace.first.toString();
+      } else {
+        title = event['title']?.toString();
+      }
+      _registerPresentationId(targetPres, title: title);
     }
   }
 
@@ -362,7 +414,11 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
     });
 
     try {
-      final pptData = await RCCourseApi().getPresentation(presentationId);
+      var pptData = await RCCourseApi().getPresentation(presentationId);
+      if (pptData == null && !_isPageDisposing) {
+        await Future.delayed(const Duration(seconds: 1));
+        pptData = await RCCourseApi().getPresentation(presentationId);
+      }
       if (pptData != null) {
         final presentation = Presentation.fromJson(pptData);
         final List<Map<String, dynamic>> slides = presentation.slides
@@ -443,7 +499,17 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
   }
 
   void _addTimelineEvents(List timeline) {
-    for (var event in timeline) {
+    // 预建 dt -> pres 映射，便于为 SHOW_PRESENTATION 事件补齐课件 ID
+    final Map<dynamic, String> dtToPres = {};
+    for (final item in timeline) {
+      if (item is Map && item['pres'] != null && item['dt'] != null) {
+        final p = item['pres'].toString();
+        if (p.isNotEmpty) dtToPres[item['dt']] = p;
+      }
+    }
+
+    for (int i = 0; i < timeline.length; i++) {
+      final event = timeline[i];
       final type = event['type'];
       final code = event['code'];
       final title = event['title'];
@@ -452,7 +518,25 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
       final total = event['total'];
       final limit = event['limit'];
       final prob = event['prob'];
-      final pres = event['pres'];
+      String? pres = event['pres']?.toString();
+
+      if ((pres == null || pres.isEmpty) &&
+          type == 'event' &&
+          (code == 'SHOW_PRESENTATION' || code == 'START_PRESENTATION')) {
+        pres = dtToPres[dt];
+        if (pres == null || pres.isEmpty) {
+          for (int offset = 1; offset <= 3; offset++) {
+            if (i + offset < timeline.length && timeline[i + offset]['pres'] != null) {
+              pres = timeline[i + offset]['pres'].toString();
+              break;
+            }
+            if (i - offset >= 0 && timeline[i - offset]['pres'] != null) {
+              pres = timeline[i - offset]['pres'].toString();
+              break;
+            }
+          }
+        }
+      }
 
       if (type != null) {
         String eventType = type;
@@ -534,16 +618,25 @@ abstract class _PresentationPageStateBase extends State<PresentationPage> {
 }
 
 class _PresentationPageState extends _PresentationPageStateBase
-    with _ConnectMixin, _TimelineMixin, _PptViewMixin, _AiAssistantMixin {
+    with WidgetsBindingObserver, _ConnectMixin, _TimelineMixin, _PptViewMixin, _AiAssistantMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initialize();
     _startForegroundService();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _syncOnResume();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _isPageDisposing = true;
     _wsReconnectTimer?.cancel();
     // 发送离开课堂消息
