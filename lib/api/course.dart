@@ -214,10 +214,10 @@ class RCCourseApi extends Api {
   Future<int?> checkIn(String lessonId, {String? ticket}) async {
     final url = '/api/v3/lesson/checkin';
     final jsonData = {
-      'source': 21,
+      'source': 91,
       'lessonId': lessonId,
       'joinIfNotIn': true,
-      if (ticket != null) 'ticket': ticket,
+      'ticket': ticket,
     };
     final response = await ApiService.sendRequest(url, method: 'POST', body: jsonData, userId: user?.uid);
     if (response == null) return null;
